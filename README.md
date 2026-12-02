@@ -28,11 +28,8 @@ VidVsVid, delete the folder.
 
 ## Why VidVsVid?
 
-You have the same film or clip in more than one version: a master and a web export, two downloads of a movie,
-the result of two different settings. They look almost the same, and the file details don't tell you which one
-is better. VidVsVid plays them **in perfect step, side by side**, lets you zoom right into the picture, and gives
-each version a **quality score** with a plain-English verdict, such as *"A looks much better than B: it is sharper,
-with less banding."* You don't need the original to compare against.
+Two copies of the same video often look alike. VidVsVid plays them **side by side, in sync**, lets you zoom in,
+and **scores each one** so you know which is better. No original needed.
 
 It is made for video editors, producers, film fans and anyone who wants to pick the best copy without guessing.
 
