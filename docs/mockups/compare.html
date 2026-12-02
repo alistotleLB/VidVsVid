@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VideoCompare – About window: three directions</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0E1014; --panel:#151920; --line:#262D39; --text:#E6E9EF; --muted:#8A93A3; --accent:#8FB2FF; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  header { padding:28px 32px 8px; max-width:1500px; margin:0 auto; }
+  h1 { font-size:24px; margin:0 0 6px; font-weight:600; }
+  header p { margin:0; color:var(--muted); max-width:70ch; }
+  main { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:24px; padding:20px 32px 40px; max-width:1500px; margin:0 auto; align-items:start; }
+  @media (max-width: 1000px) { main { grid-template-columns:1fr; } }
+  section { border-top:1px solid var(--line); padding-top:16px; }
+  h2 { font-size:18px; margin:0; font-weight:600; }
+  .tag { color:var(--muted); font-size:13px; margin:2px 0 12px; }
+  .shot { display:block; height:380px; background:#090B0E; border:1px solid var(--line); }
+  .shot img { width:100%; height:100%; object-fit:contain; display:block; }
+  .open { font-size:13px; color:var(--accent); display:inline-block; margin:6px 0 10px; }
+  dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:6px 12px; }
+  dt { color:var(--muted); font-size:13px; padding-top:2px; white-space:nowrap; }
+  dd { margin:0; }
+  h3 { font-size:13px; color:var(--muted); font-weight:600; margin:16px 0 4px; }
+  ul { margin:0; padding-left:18px; }
+  li { margin:2px 0; }
+  footer { max-width:1500px; margin:0 auto; padding:0 32px 40px; color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>About window: three directions</h1>
+  <p>The same About window three ways, each in the state where a newer version is ready. All three show the same things; only the look and the order of attention differ. The name "Maya Haddad" is a stand-in: the real window says "Created by Ali Chehade Farhat". What's new, the message windows and the tour card will follow whichever direction is chosen. Parts of two directions can be combined.</p>
+</header>
+<main>
+  <section>
+    <h2>C · End credits</h2>
+    <div class="tag">A calm, centred signature page</div>
+    <a class="shot" href="direction-c.png"><img src="direction-c.png" alt="Direction C: centred credits on near black with an amber update band"></a>
+    <a class="open" href="direction-c.png">Open full size</a>
+    <dl>
+      <dt>Idea</dt><dd>The closing credits of a film: who made it and what it is made with.</dd>
+      <dt>You notice</dt><dd>The name and the credit pairs first, then the amber band when an update is ready. It feels like a signature.</dd>
+      <dt>It decides</dt><dd>Everything on one centre line, the name in wide capitals, role-and-name pairs, one amber band for updates, a tall narrow window.</dd>
+      <dt>Risk</dt><dd>Centred text is slower to scan, and the amber band must not look like a warning.</dd>
+    </dl>
+    <h3>In the picture, not in the build</h3>
+    <ul>
+      <li>The icon's bars have different heights here; the build uses the real app icon.</li>
+      <li>The slight shading on the amber band; the build is flat colour.</li>
+      <li>With no update ready, the band is not shown and the window is shorter.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>A · Split screen</h2>
+    <div class="tag">Most distinctive</div>
+    <a class="shot" href="direction-a.png"><img src="direction-a.png" alt="Direction A: a solid blue field with the name and a large 2.3.0, beside a dark side with the update and actions"></a>
+    <a class="open" href="direction-a.png">Open full size</a>
+    <dl>
+      <dt>Idea</dt><dd>The app's own wipe view: the window is split in two, like comparing two pictures.</dd>
+      <dt>You notice</dt><dd>The blue field with the big version number first, then the update line and Download on the dark side. It feels bold, like a title card.</dd>
+      <dt>It decides</dt><dd>Two fields (solid video-A blue and graphite), a very large version number, the actions as a plain list, a wipe handle on the dividing line.</dd>
+      <dt>Risk</dt><dd>A lot of blue for a small window; the dark text on blue has to stay easy to read.</dd>
+    </dl>
+    <h3>In the picture, not in the build</h3>
+    <ul>
+      <li>The Download button is grey here; the build uses the app's blue main button.</li>
+      <li>The slight shading on the blue field; the build is flat colour.</li>
+      <li>With no update ready, the top of the dark side says "You have the latest version" with a Check for updates button.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>B · Rating plate</h2>
+    <div class="tag">Best for speed</div>
+    <a class="shot" href="direction-b.png"><img src="direction-b.png" alt="Direction B: a table of labelled rows with an amber marker on the update row"></a>
+    <a class="open" href="direction-b.png">Open full size</a>
+    <dl>
+      <dt>Idea</dt><dd>The rating plate on professional video equipment, and the app's own Info table.</dd>
+      <dt>You notice</dt><dd>The tidy labelled rows; the eye goes to the amber-marked Update row and its two buttons. It feels like part of the tool.</dd>
+      <dt>It decides</dt><dd>One table: small capital labels on the left, values on the right, amber only on the update row, no large type.</dd>
+      <dt>Risk</dt><dd>Quiet to the point of plain, and the help actions look less like buttons.</dd>
+    </dl>
+    <h3>In the picture, not in the build</h3>
+    <ul>
+      <li>The empty row above Close; the build ends after "Built with".</li>
+      <li>The version appears twice here (top right and first row); the build shows it once.</li>
+      <li>The slight shading on the rows; the build is flat colour.</li>
+    </ul>
+  </section>
+</main>
+<footer>Mockups made with Codex image generation on 2026-12-01 from one shared brief. They are pictures, not the app: the chosen one becomes the visual spec for the real window.</footer>
+</body>
+</html>

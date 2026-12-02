@@ -1,0 +1,25 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Build output (Build-Portable.bat)
+build/
+dist/
+
+# The portable app Ali runs from this folder (rebuilt from the source)
+VideoCompare.exe
+VidVsVid.exe
+_internal/
+
+# Big downloaded tools (Setup.bat / Build-Portable.bat fetch or copy them)
+lib/*
+!lib/README.txt
+bin/*
+!bin/README.txt
+
+# Ali's settings, log and per-machine files
+data/
+
+# Ali's previous app builds, kept for rollback
+backup/
