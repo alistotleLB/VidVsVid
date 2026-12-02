@@ -12,7 +12,7 @@
 ## Download
 
 <p align="center">
-  <a href="https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Windows.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20%20Download%20VidVsVid%20for%20Windows-free-2EA44F?style=for-the-badge" height="52" alt="Download VidVsVid for Windows"></a>
+  <a href="https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Windows.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20%20Download%20VidVsVid%20for%20Windows%20%E2%80%93%20free-2EA44F?style=for-the-badge" height="52" alt="Download VidVsVid for Windows"></a>
 </p>
 
 1. **Click the green button above.** A file called `VidVsVid-Windows.zip` downloads (about 270 MB).
