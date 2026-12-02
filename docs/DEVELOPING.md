@@ -70,8 +70,10 @@ License, so the download must always carry their licence texts (`licenses\`, `TH
   it for the exe's file properties and the zip name; the app shows it in the About window.
 * `CHANGELOG.md` is the one source for the app's "What's new" window. Its newest entry must be the app's
   version (a test checks this). At most five named items per version.
-* A release is a git tag `vX.Y.Z` plus a GitHub release with the portable zip attached. The app's update check
-  reads the newest GitHub release, so the release notes should repeat that version's changelog items.
+* A release is a git tag `vX.Y.Z` plus a GitHub release with the portable zip attached **as
+  `VidVsVid-Windows.zip`** (always this name: the README's download button links to
+  `releases/latest/download/VidVsVid-Windows.zip`). The app's update check reads the newest GitHub release, so
+  the release notes should repeat that version's changelog items. Release note drafts live in `docs/releases/<version>.md`.
 
 ## Where things are kept on a user's PC
 

@@ -44,11 +44,10 @@ Things you set once. Changes apply immediately.
 * **View**: scaling filter at start, background behind the videos (dark, mid-gray, black), loupe magnification
   and size, flicker interval.
 * **Analysis**: auto-align search range, turn on "Ignore black bars" automatically.
-* **Tools**: custom ffmpeg / ffprobe locations and what was detected (version, VMAF yes/no).
+* **Tools**: custom ffmpeg / ffprobe locations and what was detected.
 
 Tick **Show advanced options** at the bottom of Settings to see the expert choices: **chroma upsampling** and
-**HDR → SDR tone map** (Playback & decoding), the **VMAF model** (Standard – HD screen / 4K TV / Phone) and
-**graphics-card decoding of HEVC / AV1 for analysis** (Analysis). Most people never need them.
+**HDR → SDR tone map** (Playback & decoding) and **graphics-card decoding of HEVC / AV1 for analysis** (Analysis). Most people never need them.
 
 The Tune tab keeps what you change per comparison: time / position offsets and Auto-align, black bars on/off and
 what was found, the Difference view and Flip vertically.
@@ -71,7 +70,7 @@ what was found, the Difference view and Flip vertically.
 * Release it (same button / key) and it **plays on from the frame it was held on**: its time offset in Tune is
   set to match, so all videos stay in step from there. **Ctrl+0** releases every held video.
 * Handy for lining up two exports by eye: go to a cut in A, hold A, step B to the same cut, release A.
-* Whole-clip analysis, scoring and Auto-align release held videos first (they work with the offsets).
+* Scoring and Auto-align release held videos first (they work with the offsets).
 
 ### Speed
 * **Next frame** decodes only the next frame – instant even in long-GOP files (web / camera H.264, HEVC), where a
@@ -89,8 +88,7 @@ what was found, the Difference view and Flip vertically.
   they appear; paused, zoomed in, with the loupe, the artifact amplifier or the difference view everything is full
   resolution (pixel values read "pause for exact values" meanwhile).
 * **Analysis decodes HEVC / AV1 on the GPU** (NVIDIA NVDEC – Settings → Analysis, under Show advanced
-  options): whole-clip analysis, Score,
-  Auto-align and the HDR read-out. H.264 stays on the CPU, which is faster for it (starting the GPU decoder costs
+  options): Score, Auto-align and the HDR read-out. H.264 stays on the CPU, which is faster for it (starting the GPU decoder costs
   more than it saves). If GPU decoding fails, the job simply runs again on the CPU.
 * Files are read ahead (up to ~20 s) into memory, so playback from slow or network drives is smoother and
   stepping back into what you just played does not touch the disk. The bit-rate scan and the long analyses run at
@@ -125,7 +123,7 @@ press **Detect on this frame** (Shift+B, or right-click the picture): that frame
 again or open another file. A dark part of the picture that stays at the edge through the whole video can still
 be taken for a bar; if no frame shows it bright, switch "Ignore black bars" off for that comparison. With bars
 ignored, the picture areas are lined up and scaled to each other, and every measurement (pixel readout, frame
-metrics, whole-clip VMAF, auto-align, quality score) skips the bars. The quality score always leaves bars out
+metrics, auto-align) skips the bars. The quality score always leaves bars out
 (the tooltip of its Picture size row shows the size it measured).
 
 ### Quality score – which version looks better (no original needed)
@@ -152,7 +150,8 @@ Made for unfinished or damaged downloads: only the time ranges that every versio
 be decoded cleanly are skipped, and points where the versions show different pictures are left out. A note appears
 under the result only when something was skipped or looks wrong (an unfinished file, damaged spots, versions that
 do not line up). The score measures at 24 places spread evenly over the video. Scores are relative: they compare
-versions of the same video, not different videos. Time offsets and "Ignore black bars" are respected.
+versions of the same video, not different videos. The score uses your time offsets and always leaves detected
+black bars out, whether or not "Ignore black bars" is on.
 
 ### Measuring
 * The **Graph** strip above the timeline (Ctrl+G) shows the **bit rate** over time for every video (with key
@@ -184,8 +183,8 @@ read it in full. While the panel is open, the small details line on each picture
 is hidden, because the panel already shows it; the letter and file name stay.
 
 ### Export
-Camera button: save the comparison image, save native-resolution **16-bit PNG** frames, copy to clipboard,
-export the metadata table or the whole-clip results as CSV.
+Camera button: save or copy the comparison picture, save a full-size frame of each video as a **16-bit PNG**,
+or export the Info table as a CSV file.
 
 ## Keyboard
 | Key | Action | Key | Action |
@@ -211,7 +210,7 @@ export the metadata table or the whole-clip results as CSV.
 ## Notes
 * Pixel values and the per-frame metrics are measured on the decoded frame converted to RGB (HDR is tone-mapped
   to SDR for display), not on raw YUV. To rule out the hardware decoder, set Settings → Playback & decoding → Decoding to *Off – use the processor (slowest)*.
-  The whole-clip analysis and the HDR nits readout use the original YUV data through FFmpeg.
+  The score and the HDR nits readout use the original YUV data through FFmpeg.
 * Without FFmpeg you still get the basics (metadata from mpv, black bars detected on the frame on screen,
-  position-only auto-align), but no whole-clip analysis, bit-rate graph or nits readout.
+  position-only auto-align), but no score, bit-rate graph or nits readout.
 * Differently sized videos are aligned by normalized position, so a 1080p and a 4K version of the same shot line up.

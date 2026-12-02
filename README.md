@@ -1,100 +1,132 @@
 <p align="center"><img src="docs/brand/vidvsvid-logo.png" width="260" alt="VidVsVid – Video Quality Comparison"></p>
 
-<p align="center"><b>Put two or three versions of a video side by side and see which one really looks better.</b></p>
+<p align="center"><b>Play two or three versions of a video side by side, zoom into the same spot, and see which one looks better.</b></p>
 
 <p align="center">
   <a href="https://github.com/alistotleLB/VidVsVid/releases/latest"><img src="https://img.shields.io/github/v/release/alistotleLB/VidVsVid?label=version" alt="Latest version"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20(64--bit)-0078D6" alt="Windows 10 and 11, 64-bit">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-green" alt="MIT licence"></a>
-  <img src="https://img.shields.io/badge/price-free-brightgreen" alt="Free">
 </p>
-
-## Download
 
 <p align="center">
   <a href="https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Windows.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20%20Download%20VidVsVid%20for%20Windows%20%E2%80%93%20free-2EA44F?style=for-the-badge" height="52" alt="Download VidVsVid for Windows"></a>
 </p>
 
-1. **Click the green button above.** A file called `VidVsVid-Windows.zip` downloads (about 270 MB).
-2. **Unzip it:** open your Downloads folder, right-click `VidVsVid-Windows.zip` and choose **Extract All…**, then **Extract**.
-3. **Start it:** in the window that opens, open the **VidVsVid** folder and double-click **VidVsVid** (the file with the VidVsVid logo).
-4. **If Windows says "Windows protected your PC":** click **More info**, then **Run anyway**. It only says this
-   because the app is new and free, not because anything is wrong. You only need to do it once.
+<p align="center"><img src="docs/img/score-verdict.png" alt="VidVsVid with a master copy (A) and a streaming copy (B) of the same film side by side. A scores 98, B scores 73, and the verdict reads: A looks much better than B: it is sharper, with less banding."></p>
+<p align="center"><sub>A master copy and a streaming copy of the same scene. The score panel on the right says which looks better, and why.</sub></p>
 
-There is nothing to install. You can keep the folder anywhere (Desktop, Documents, a USB stick). To remove
-VidVsVid, delete the folder.
+## Download and start
 
-<p align="center"><img src="docs/img/hero.png" alt="VidVsVid comparing a master copy and a streaming copy of a film. The master scores 98, the streaming copy 73."></p>
+1. Click the green **Download** button above. `VidVsVid-Windows.zip` downloads (about 270 MB).
+2. Open your **Downloads** folder, right-click `VidVsVid-Windows.zip` and choose **Extract All…**, then **Extract**.
+3. Open the **VidVsVid** folder and double-click **VidVsVid**.
+4. If Windows shows **Windows protected your PC**, check that you downloaded the file from this page, then click
+   **More info** → **Run anyway**. Windows shows this for apps that aren't signed by a big publisher. You only do
+   it once.
 
-## Why VidVsVid?
+**It worked if** the VidVsVid window opens with a short tour. There is nothing to install: keep the folder anywhere
+(Desktop, Documents, a USB stick). To remove VidVsVid, delete the folder.
 
-Two copies of the same video often look alike. VidVsVid plays them **side by side, in sync**, lets you zoom in,
-and **scores each one** so you know which is better. No original needed.
+## Your first comparison
 
-It is made for video editors, producers, film fans and anyone who wants to pick the best copy without guessing.
+1. Drag two or three versions of the same video onto the window. Each one gets a letter and a colour: **A** blue,
+   **B** amber, **C** green.
+2. Press **Space** to play. All the videos play in step.
+3. Scroll the mouse wheel over a picture to zoom in. Every video zooms to the same spot.
+4. Click **Score videos** on the right.
 
-## What you can do
+**It worked if** each video gets a score from 0 to 100 and one sentence says which looks better, as in the
+picture above.
 
-- **Compare up to three videos at once**, side by side, one above the other, with a sliding wipe, or flicking between them.
-- **Zoom and move all of them together**: scroll to zoom, drag to move, and every version shows the same spot.
-- **Play, pause and step frame by frame in sync**, or freeze one version on a frame while the others play on.
-- **Get a score for each version** (0 to 100) with a short explanation: sharpness, compression blocks, banding,
-  noise. No original needed.
-- **See every difference in the file details** (size, bit rate, resolution, colour, audio), with the differences marked in red.
-- **Spot problems quickly**: a magnifying loupe, the exact colour under the mouse, a difference view that lights up what changed, and a bit-rate graph over time.
-- **Line up two exports** that start at different moments, and ignore black bars automatically.
-- **Right-click videos in File Explorer** and choose **Compare** to open them straight away.
-- **Plays almost any video**: MP4, MKV, MOV, HEVC, AV1, ProRes, 10-bit and HDR, and even downloads that haven't finished.
+## What you can do with it
 
-## Screenshots
+### Find the better download or export
 
-| | |
-|---|---|
-| ![Three versions with their scores](docs/img/three-versions.png) | ![File details, differences marked in red](docs/img/info.png) |
-| **Three versions at once.** Each gets a score; the best one is ticked. | **File details side by side.** Every difference is marked. |
-| ![Bit-rate graph](docs/img/graph.png) | ![Lining up and black bars](docs/img/tune.png) |
-| **Bit-rate graph.** See where a version saved data. | **Line up versions** that start at different moments, and handle black bars. |
+Open a master and its web export, or two downloads of the same film, and click **Score videos**. VidVsVid checks the
+same 24 moments in each one and rates sharpness, blocky patches, colour bands and halos around edges. You don't need
+the original. It even works on downloads that haven't finished, as long as the versions share enough footage.
 
-## Quick start
+<p align="center"><img src="docs/img/score-three-versions.png" alt="Three versions of a scene side by side, scored 98, 62 and 73, with the best one ticked." width="800"></p>
 
-1. Start VidVsVid. A short tour shows you around the first time.
-2. Drop two or three videos onto the window (or click **Open video**).
-3. Scroll to zoom in, drag to look around, press **Space** to play.
-4. Click **Score videos** on the right to see which version looks better.
+### Look at the same detail in every version
 
-The full [user guide](docs/GUIDE.md) lists everything VidVsVid can do and every keyboard shortcut. It is also in
-the app: ☰ menu → **User guide**.
+Scroll to zoom and drag to move: every video follows. Here, at 148 %, the streaming copy (B) has lost the skin and
+hair detail that the master (A) keeps. Press **1**, **2** or **3** to flick between versions at the same spot, or
+**Q** for a magnifying loupe.
 
-## Questions
+<p align="center"><img src="docs/img/zoom-same-spot.png" alt="Two versions zoomed to 148 percent on the same face. The master on the left is sharp; the streaming copy on the right is smeared." width="800"></p>
 
-**Is it free?** Yes, completely, with no ads and no account.
+### Compare the file details
 
-**Does it send my videos anywhere?** No. Everything happens on your computer. The only time VidVsVid goes online is to
-check whether a newer version is out.
+The **Info** panel under the videos lists size, bit rate, resolution, colour and audio for each file, and marks every
+difference in red. Tick **Only show differences** to hide the rows that match.
 
-**How do I update?** When a new version is out, VidVsVid tells you and offers to download it. Download it the same
-way as above and replace your old folder. Your settings are kept in the `data` folder inside it, so copy that
-across if you want to keep them.
+<p align="center"><img src="docs/img/file-details.png" alt="The Info panel under three videos with Only show differences ticked: bit rate, codec, resolution, pixel aspect and bits per pixel, all marked in red." width="800"></p>
 
-**Does it work on Mac or Linux?** Not yet. It is for Windows 10 and 11.
+### More you can do
 
-**A video won't open.** VidVsVid tells you why: often the download hasn't finished yet. MKV files can usually be
-compared while they are still downloading; MP4 files only once they are complete.
+- **See where a version saved data:** click **Graph** to show the bit rate of every video over time.
+- **Freeze one version on a frame** (**Hold A / B / C**) while the others play on.
+- **Line up versions that start at different moments** with **Auto-align** in the **Tune** tab, and ignore black
+  bars with **Bars**.
+- **Choose a layout:** side by side, stacked, a sliding wipe, a difference view that lights up what changed, or one at a time.
+- **Open videos from File Explorer:** turn on **Add "Compare" to the right-click menu of video files** in
+  Settings → General, then right-click videos and choose **Compare** (on Windows 11, under **Show more options**).
+- **Save your comparison** as a session and open it again later.
 
-**Something went wrong.** Please [open an issue](https://github.com/alistotleLB/VidVsVid/issues) and say what you
-did. The log file `data\vidvsvid.log` in the VidVsVid folder helps.
+The [user guide](docs/GUIDE.md) covers every control and keyboard shortcut. It is also in the app: ☰ menu → **User guide**.
 
-## For developers
+## Requirements
 
-How to run it from source, test and build it: [docs/DEVELOPING.md](docs/DEVELOPING.md). How it works inside:
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- Windows 10 or 11, 64-bit.
+- A graphics card or chip with up-to-date drivers (OpenGL 3.3). Almost any PC from the last ten years has one.
+- About 700 MB of free disk space.
+- It plays almost any video: MP4, MKV, MOV, H.264, HEVC, AV1, ProRes, 10-bit and HDR.
 
-## Credits and licence
+## Updating
+
+VidVsVid checks for a new version when it starts and tells you when one is out. To update, download the new zip
+and extract it to the place that holds your current VidVsVid folder. When Windows asks, choose **Replace the files
+in the destination**. Your settings are kept. The app
+does not update itself.
+
+## Troubleshooting
+
+**A video won't open.** VidVsVid says why. Often the download hasn't finished: MKV files can usually be compared
+while they are still downloading, MP4 files only once they are complete.
+
+**The picture area says VidVsVid needs OpenGL 3.3.** Update your graphics driver. This also happens over Remote
+Desktop and in some virtual machines.
+
+**Playback stutters with three 4K videos.** In Settings → Playback & decoding, set **Decoding** to
+**Graphics card – fastest**.
+
+**Something else went wrong.** [Open an issue](https://github.com/alistotleLB/VidVsVid/issues) and say what you did.
+Attach `data\vidvsvid.log` from the VidVsVid folder if you can.
+
+## Privacy
+
+Your videos never leave your computer. VidVsVid goes online only to check GitHub for a newer version, and when you
+click a link such as **User guide** or **GitHub page**.
+
+## Known limitations
+
+- Windows only. There is no Mac or Linux version.
+- Heavy film grain can hide blocky patches, so a grainy version may score a little higher than it should.
+- Scores compare versions of the same video. They don't compare different videos with each other.
+- The app is not code-signed, so Windows shows a warning the first time (see step 4 above).
+
+## Build from source
+
+See [docs/DEVELOPING.md](docs/DEVELOPING.md) for setup, tests and the build, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works inside. Bug reports and pull requests are welcome.
+
+## Licence and credits
 
 Created by **Ali Chehade Farhat**. VidVsVid is free and open source under the [MIT licence](LICENSE).
 
-It is built on [mpv](https://mpv.io) (video playback), [FFmpeg](https://ffmpeg.org) (measurements) and
+It is built on [mpv](https://mpv.io) (playback), [FFmpeg](https://ffmpeg.org) (measurements) and
 [Qt](https://www.qt.io) (the window). The download includes mpv and FFmpeg under their own GPL licences: see
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-Sample footage in the screenshots: *Tears of Steel*, (CC) Blender Foundation, [mango.blender.org](https://mango.blender.org), CC BY 3.0.
+Sample footage in the screenshots: *Tears of Steel*, (CC) Blender Foundation, [mango.blender.org](https://mango.blender.org), licensed CC BY 3.0.

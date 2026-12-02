@@ -392,6 +392,16 @@ def shot_graph(win, save):
     yield 0
 
 
+def shot_zoom(win, save):
+    """Every video zoomed to the same spot (for the README): side panel hidden, 250 % around the upper left third."""
+    win.panel_btn.setChecked(False)
+    yield 300
+    win.canvas.set_view(2.5, 0.3, 0.45)
+    yield 1200
+    save(win, "zoom")
+    yield 0
+
+
 def shot_bars(win, save):
     """Ignore black bars: switch it on, wait for the whole-video measurement, save the picture and write what
     was found for each video to bars.json."""
@@ -425,7 +435,7 @@ def shot_first(win, save):
 SHOTS = {"main": shot_main, "settings": shot_settings, "about": shot_about, "whatsnew": shot_whatsnew,
          "message": shot_message, "tour": shot_tour, "first": shot_first, "geometry": shot_geometry,
          "bars": shot_bars, "info": shot_info, "analyze": shot_analyze, "tune": shot_tune, "graph": shot_graph,
-         "shortcuts": shot_shortcuts, "empty": shot_empty}
+         "shortcuts": shot_shortcuts, "empty": shot_empty, "zoom": shot_zoom}
 
 if __name__ == "__main__":
     sys.exit(main())
