@@ -74,8 +74,18 @@ def parse_pix_fmt(pf):
         d = int([g for g in m.groups() if g][0]) if any(m.groups()) else 8
         return d, "4:4:4 (RGB)", True
     if re.match(r"(rgb|bgr)a?(\d+)?$", p) or p in ("argb", "abgr", "0rgb", "rgb0", "bgr0", "0bgr"):
+        # the number is bits per pixel (rgb24, rgb48, rgba64, rgb32 = 8-bit with a spare byte) or bits per
+        # channel written out (rgb565, rgb555)
         m2 = re.search(r"(\d+)$", p)
-        d = int(m2.group(1)) // 3 if m2 and int(m2.group(1)) >= 24 else 8
+        n = int(m2.group(1)) if m2 else 0
+        if n >= 100:
+            d = max(int(c) for c in str(n))
+        elif n in (8, 4):                      # rgb8 = 3:3:2, rgb4 = 1:2:1 bits
+            d = 3 if n == 8 else 2
+        elif n >= 24:
+            d = n // (4 if "a" in p or n == 32 else 3)
+        else:
+            d = 8 if not n else max(1, n // 3)
         return d, "4:4:4 (RGB)", True
     m = re.match(r"gray(\d+)?", p)
     if m:
@@ -101,6 +111,17 @@ TRC_NAMES = {"bt709": "BT.709", "bt.1886": "BT.709 / BT.1886", "smpte170m": "BT.
              "bt2020-12": "BT.2020 12-bit", "linear": "Linear", "gamma22": "Gamma 2.2", "gamma28": "Gamma 2.8",
              "smpte428": "SMPTE 428 (DCI)", "log100": "Log 100:1", "log316": "Log 316:1", "slog3": "S-Log3",
              "s-log3": "S-Log3", "slog2": "S-Log2", "s-log2": "S-Log2", "v-log": "V-Log"}
+
+
+def ffmpeg_matrix(name):
+    """FFmpeg's in_color_matrix name for a matrix as ffprobe ("bt470bg", "bt2020nc") or mpv ("bt.601",
+    "bt.2020-ncl") writes it; BT.709 when unknown."""
+    m = (name or "").lower()
+    if "2020" in m:
+        return "bt2020"
+    if "601" in m or m in ("bt470bg", "smpte170m"):
+        return "bt601"
+    return "bt709"
 
 
 def _name(table, v):
@@ -341,8 +362,7 @@ def build_from_ffprobe(path, probe, frame, mpvd):
     transfer = "pq" if tl == "smpte2084" else "hlg" if tl == "arib-std-b67" else ""
     if hdr_label.startswith("Dolby Vision") and "base layer: none" in hdr_label:
         transfer = ""                     # profile 5 (IPTPQc2) – the plain YUV maths does not apply
-    ml = (matrix or "").lower()
-    mat = "bt2020" if "2020" in ml else "bt601" if ml in ("bt470bg", "smpte170m") else "bt709"
+    mat = ffmpeg_matrix(matrix)
     return VideoInfo(path=path, sections=[("General", general), ("Video", video), ("Color/ HDR", color), ("Audio", audio)],
                      summary=summ, fps=fps, duration=dur or 0.0, width=w, height=h, source="ffprobe",
                      transfer=transfer, matrix=mat, deep=bool(depth and depth > 8),
@@ -405,11 +425,10 @@ def build_from_mpv(path, d):
                   ("Audio bit rate", fmt_bitrate(a.get("demux-bitrate")) if a.get("demux-bitrate") else "—")]
     summ = " · ".join(x for x in [f"{w}×{h}", f"{fmt_fps(fps)} fps", codec.split(" / ")[0],
                                    (f"{depth}-bit " if depth else "") + (chroma or ""), hdr if hdr != "SDR" else ""] if x)
-    mat_l = (mat or "").lower()
     return VideoInfo(path=path, sections=[("General", general), ("Video", video), ("Color/ HDR", color), ("Audio", audio)],
                      summary=summ, fps=float(fps or 0), duration=float(dur or 0), width=int(w or 0), height=int(h or 0),
                      source="mpv", transfer=gamma if gamma in ("pq", "hlg") else "",
-                     matrix="bt2020" if "2020" in mat_l else "bt601" if "601" in mat_l else "bt709",
+                     matrix=ffmpeg_matrix(mat),
                      deep=bool(depth and depth > 8),
                      codec_id=str(vt.get("codec") or d.get("video_format") or "").lower())
 

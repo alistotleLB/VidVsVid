@@ -4,6 +4,12 @@ What changed in each version of VidVsVid (called VideoCompare up to 2.3), newest
 file for its "What's new" window, so every version keeps the same shape: a `## version - date` line, then at
 most five short `- **Name**: what it does for you` items. Smaller changes are covered by the last line.
 
+## 2.3.2 - 2026-12-04
+- **HDV and DVD scored fairly**: videos with stretched pixels are measured at the shape you see them.
+- **Truer scopes**: the histogram and waveform count only the picture, not the empty space around it.
+- **Smoother frame stepping**: stepping through frames no longer waits on the video engine.
+- General performance and stability improvements.
+
 ## 2.3.1 - 2026-12-04
 - **Phone videos scored correctly**: videos filmed upright on a phone are now measured the right way up.
 - **A clearer winner**: the winner's badge only shows when one version really looks better.

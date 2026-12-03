@@ -21,7 +21,6 @@ from .util import clamp, data_dir  # noqa: E402
 
 log = logging.getLogger(__name__)
 
-LAYOUTS = ("side", "stack", "wipe", "diff", "single")
 FILTERS = ("Nearest (pixels)", "Bilinear", "Bicubic", "Lanczos-3")
 DIFF_STYLES = ("Heat map", "Grayscale", "Signed (red = reference brighter)", "Highlight over reference")
 CHANNELS = ("RGB", "Red", "Green", "Blue", "Luma (Y)", "Chroma Cb (blue-diff)", "Chroma Cr (red-diff)")
@@ -386,16 +385,20 @@ class GLCanvas(QOpenGLWidget):
     def _vram_budget():
         """Bytes of video memory the frame cache may use: a quarter of the card's own memory (at most 3 GB);
         512 MB when the driver does not say (integrated graphics share the system memory)."""
+        def first_int(v):
+            # PyOpenGL hands back a plain int, a NumPy scalar or a small array depending on the call and version;
+            # int() of an array is an error in newer NumPy, which silently cost the cache its real budget
+            return int(np.asarray(v).reshape(-1)[0])
         total_kb = 0
         try:
             exts = {GL.glGetStringi(GL.GL_EXTENSIONS, i).decode()
-                    for i in range(GL.glGetIntegerv(GL.GL_NUM_EXTENSIONS))}
+                    for i in range(first_int(GL.glGetIntegerv(GL.GL_NUM_EXTENSIONS)))}
             if "GL_NVX_gpu_memory_info" in exts:
-                total_kb = int(GL.glGetIntegerv(0x9047))           # dedicated video memory, KB
+                total_kb = first_int(GL.glGetIntegerv(0x9047))     # dedicated video memory, KB
             elif "GL_ATI_meminfo" in exts:
-                total_kb = int(GL.glGetIntegerv(0x87FC)[0])        # free texture memory, KB
+                total_kb = first_int(GL.glGetIntegerv(0x87FC))     # free texture memory, KB
         except Exception:  # noqa: BLE001
-            log.debug("VRAM query failed", exc_info=True)
+            log.warning("video memory could not be read – the frame cache keeps to 512 MB", exc_info=True)
         if total_kb <= 0:
             return 512 * 2 ** 20
         return int(min(3 * 2 ** 30, total_kb * 1024 * 0.25))
@@ -510,7 +513,7 @@ class GLCanvas(QOpenGLWidget):
     def _free_tmp(self, larger_than=0):
         """Free the capture targets (only those with more than `larger_than` pixels). Needs the GL context."""
         for key in [k for k in self._tmp if k[0] * k[1] > larger_than]:
-            fbo, tex, _ = self._tmp.pop(key)
+            fbo, tex = self._tmp.pop(key)
             try:
                 GL.glDeleteFramebuffers(1, [fbo])
                 GL.glDeleteTextures([tex])
@@ -658,7 +661,9 @@ class GLCanvas(QOpenGLWidget):
         if not dims:
             return None
         dw, dh = dims
-        fit = min(rect[2] / dw, rect[3] / dh)
+        # a cell squeezed to nothing (three videos side by side in a very narrow picture area) still gets a
+        # picture of at least one pixel: the mouse maths divides by this scale
+        fit = min(max(1, rect[2]) / dw, max(1, rect[3]) / dh)
         return dw, dh, fit, fit * self.zoom
 
     def primary_slot(self, cell, pos=None):
@@ -966,7 +971,7 @@ class GLCanvas(QOpenGLWidget):
     def _tmp_target(self, w, h):
         key = (w, h)
         if key in self._tmp:
-            return self._tmp[key][0], self._tmp[key][1]
+            return self._tmp[key]
         if len(self._tmp) > 6:
             self._free_tmp()
         tex = GL.glGenTextures(1)
@@ -984,7 +989,7 @@ class GLCanvas(QOpenGLWidget):
                 self._tmp_fmt = internal
                 break
             log.warning("capture target 0x%x not renderable, falling back to 8-bit", internal)
-        self._tmp[key] = (fbo, tex, None)
+        self._tmp[key] = (fbo, tex)
         return fbo, tex
 
     def _read_rgba16(self, w, h):
@@ -1006,9 +1011,11 @@ class GLCanvas(QOpenGLWidget):
                 channel=0):
         """Render full frames to (h, w, 4) uint16 arrays (0..65535).
 
-        size=(w,h) forces a common size, else each slot's native (active) size.
+        size=(w,h) forces a common size, a {slot: (w, h)} dict one size per slot, else each slot's native
+        (active) size.
         align_to=slot: apply each slot's pixel shift relative to that slot, so the frames line up like on screen.
         """
+        sizes = size if isinstance(size, dict) else {i: size for i in slot_ids}
         out = {}
         if not self.gl_ok:
             return out
@@ -1019,8 +1026,9 @@ class GLCanvas(QOpenGLWidget):
         for i in slot_ids:
             s = self.slots[i]
             ad = s.active_dims if use_crop else s.dims
+            sz = sizes.get(i)
             if s.render_scale < 0.999 and ad and (
-                    size is None or max(size[0] / ad[0], size[1] / ad[1]) > s.render_scale + 1e-6):
+                    sz is None or max(sz[0] / ad[0], sz[1] / ad[1]) > s.render_scale + 1e-6):
                 reduced.append((s, s.render_scale))
         for s, _scale in reduced:
             s.render_scale = 1.0
@@ -1035,7 +1043,7 @@ class GLCanvas(QOpenGLWidget):
                 if not self._ready(s):
                     continue
                 dims = s.active_dims if use_crop else s.dims
-                w, h = size if size else dims
+                w, h = sizes.get(i) or dims
                 fbo, _tex = self._tmp_target(w, h)
                 GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, fbo)
                 self._target_h = h

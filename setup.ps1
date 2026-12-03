@@ -41,39 +41,47 @@ if ($LASTEXITCODE -ne 0) { Write-Host 'pip failed' -ForegroundColor Red; exit 1 
 
 Say 'Getting libmpv (the video engine)'
 New-Item -ItemType Directory -Force -Path 'lib' | Out-Null
+# One fixed, tested build (mpv v0.41.0-1434-g46787be25, shinchiro 20261104), checked by the fingerprint of its
+# libmpv-2.dll, so every build of the app ships the same video engine. To move to a newer mpv on purpose:
+# change both lines, run the tests, and update THIRD-PARTY-NOTICES.md (see docs\DEVELOPING.md).
+$MpvUrl = 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261104/mpv-dev-x86_64-20261104-git-46787be250.7z'
+$MpvDllSha256 = '4B3FC2DBEB350820A00A1651C67F9C15958F5378E235853BC09BF4F17DF7C651'
 if (Test-Path 'lib\libmpv-2.dll') {
-    Write-Host 'libmpv-2.dll already present.'
-} else {
-    $repos = 'shinchiro/mpv-winbuild-cmake', 'zhongfly/mpv-winbuild'
-    $done = $false
-    foreach ($repo in $repos) {
-        if ($done) { break }
-        try {
-            Write-Host "Checking $repo ..."
-            $rel = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'VidVsVid-setup' } "https://api.github.com/repos/$repo/releases/latest"
-            $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
-            if (-not $asset) { continue }
-            $tmp = Join-Path $env:TEMP 'vc_mpv'
-            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-            $archive = Join-Path $tmp $asset.name
-            Write-Host "Downloading $($asset.name) ..."
-            Invoke-WebRequest -UseBasicParsing -Headers @{ 'User-Agent' = 'VidVsVid-setup' } $asset.browser_download_url -OutFile $archive
-            $out = Join-Path $tmp 'x'
-            New-Item -ItemType Directory -Force -Path $out | Out-Null
-            & tar -xf $archive -C $out 2>$null
-            if (-not (Get-ChildItem $out -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue)) {
-                Write-Host 'tar could not read the 7z archive, using py7zr ...'
-                & $vpy -m pip install py7zr | Out-Null
-                & $vpy -c "import py7zr,sys; py7zr.SevenZipFile(sys.argv[1]).extractall(sys.argv[2])" $archive $out
-            }
-            $dll = Get-ChildItem $out -Recurse -Filter 'libmpv-2.dll' | Select-Object -First 1
-            if ($dll) { Copy-Item $dll.FullName 'lib\libmpv-2.dll' -Force; $done = $true }
-        } catch { Write-Host ("  failed: " + $_.Exception.Message) -ForegroundColor Yellow }
+    if ((Get-FileHash 'lib\libmpv-2.dll' -Algorithm SHA256).Hash -eq $MpvDllSha256) {
+        Write-Host 'libmpv-2.dll already present (the pinned build).'
+    } else {
+        Write-Host 'libmpv-2.dll already present, but it is not the pinned build - kept as it is.' -ForegroundColor Yellow
     }
+} else {
+    $done = $false
+    try {
+        $tmp = Join-Path $env:TEMP 'vc_mpv'
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        $archive = Join-Path $tmp ([IO.Path]::GetFileName($MpvUrl))
+        Write-Host "Downloading $([IO.Path]::GetFileName($MpvUrl)) ..."
+        Invoke-WebRequest -UseBasicParsing -Headers @{ 'User-Agent' = 'VidVsVid-setup' } $MpvUrl -OutFile $archive
+        $out = Join-Path $tmp 'x'
+        New-Item -ItemType Directory -Force -Path $out | Out-Null
+        & tar -xf $archive -C $out 2>$null
+        if (-not (Get-ChildItem $out -Recurse -Filter 'libmpv-2.dll' -ErrorAction SilentlyContinue)) {
+            Write-Host 'tar could not read the 7z archive, using py7zr ...'
+            & $vpy -m pip install py7zr | Out-Null
+            & $vpy -c "import py7zr,sys; py7zr.SevenZipFile(sys.argv[1]).extractall(sys.argv[2])" $archive $out
+        }
+        $dll = Get-ChildItem $out -Recurse -Filter 'libmpv-2.dll' | Select-Object -First 1
+        if (-not $dll) {
+            Write-Host '  the archive holds no libmpv-2.dll' -ForegroundColor Yellow
+        } elseif ((Get-FileHash $dll.FullName -Algorithm SHA256).Hash -ne $MpvDllSha256) {
+            Write-Host '  the downloaded libmpv-2.dll is not the expected build (fingerprint differs) - not used' -ForegroundColor Yellow
+        } else {
+            Copy-Item $dll.FullName 'lib\libmpv-2.dll' -Force
+            $done = $true
+        }
+    } catch { Write-Host ("  failed: " + $_.Exception.Message) -ForegroundColor Yellow }
     if (-not $done) {
-        Write-Host "`nCould not download libmpv automatically." -ForegroundColor Red
-        Write-Host 'Manual fix: download "mpv-dev-x86_64-....7z" from https://github.com/shinchiro/mpv-winbuild-cmake/releases'
+        Write-Host "`nCould not get the pinned libmpv build automatically." -ForegroundColor Red
+        Write-Host "Manual fix: download $MpvUrl"
         Write-Host 'extract it, and copy libmpv-2.dll into the "lib" folder next to this script.'
         exit 1
     }

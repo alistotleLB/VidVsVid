@@ -58,6 +58,18 @@ video data (`jobs.py`).
   1920×1080 frame shown upright is `(1080, 1920)`), so "coded pixels" everywhere (bars, the score, Auto-align,
   HDR read-out) mean the upright frame, and display pixels map onto them by scaling alone. No FFmpeg call may
   use `-noautorotate`.
+* **Stretched pixels (HDV 1440×1080, DVD).** `Slot.coded` is the stored size, `Slot.dims` the shown size
+  (mpv's `dwidth`/`dheight`). `window.shown_size` turns a stored picture size into its shown shape. The score
+  reads frames at that shape (`plan[i]["shape"]`, passed to `jobs.sample_luma(shape=…)`, which stretches the
+  frame like the player) and compares framing and detail on it; its size row and bits per pixel keep the stored
+  size. Auto-align compares framing on the shown shape too.
+* **Asking mpv while it decodes waits.** A property read (`Slot._get`) blocks until mpv answers, measured up
+  to ~30 ms during a 4K seek. Anything read many times a second uses the values mpv pushes (`Slot._pushed`:
+  `time-pos`, `seeking`, `eof-reached`, `video-frame-info`), as the frame-cache poll does every 20 ms; a
+  direct read is kept for checks made once (`_cache_after_render`).
+* **Live scopes** capture every video at its own shape fitted in 480×480 (`window.scope_size`; `capture` takes
+  one size per video), so no empty border counts as crushed black, and they skip the capture while scrolled out
+  of sight (`_scopes_in_view`).
 * **GL context.** Anything touching textures runs between `makeCurrent()` and `doneCurrent()`. mpv render
   contexts are freed before their players shut down.
 * **"Lighter playback"** renders zoomed-out playing video smaller than real size. `capture()` goes back to full

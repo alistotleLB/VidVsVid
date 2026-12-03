@@ -8,7 +8,7 @@ import time
 import weakref
 
 import numpy as np
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
@@ -41,6 +41,7 @@ BAR_EXACT_BELOW = 160.0        # seconds: shorter videos are read at the exact t
 # start: 24 points never named another winner than 192 points did; 12 did in a near-tie and moved a score by up
 # to 12; 48 takes twice as long for the same winner (docs/ARCHITECTURE.md, "How many sample points").
 SCORE_POINTS = 24
+SAVE_WAIT_AT_CLOSE = 20.0      # seconds closing waits for frames / exports still being written
 CLIP_SPEEDS = [("Every frame", 1), ("Every 2nd frame", 2), ("Every 5th frame", 5), ("Every 10th frame", 10)]
 LAYOUT_LABELS = {"side": "Side by side", "stack": "Stacked", "wipe": "Wipe", "diff": "Difference",
                  "single": "Single"}
@@ -77,6 +78,28 @@ def side_width(win_w):
 
 def log_path():
     return os.path.join(data_dir(), "vidvsvid.log")
+
+
+def scope_size(dims, box=480):
+    """(w, h) the scopes read a picture of shape dims at: fitted inside box x box, at least 2 px each way."""
+    dw, dh = dims
+    k = box / max(dw, dh, 1)
+    return max(2, int(round(dw * k))), max(2, int(round(dh * k)))
+
+
+def shown_size(size, coded, dims):
+    """The stored picture size (w, h) as it is shown on screen: with stretched pixels (HDV 1440x1080, DVD)
+    mpv's display size `dims` differs from the stored `coded` size. Like mpv, the picture is only ever made
+    bigger: wide pixels widen it, narrow pixels (720x480 at 8:9) make it taller (to an even number). Square
+    pixels, or sizes not known yet, give `size` back."""
+    if not (coded and dims and coded[0] and coded[1] and dims[1]):
+        return tuple(size)
+    par = (dims[0] / dims[1]) / (coded[0] / coded[1])
+    if abs(par - 1.0) < 0.005:                  # rounding of mpv's display size, not a pixel shape
+        return tuple(size)
+    if par > 1.0:
+        return max(2, int(round(size[0] * par / 2)) * 2), int(size[1])
+    return int(size[0]), max(2, int(round(size[1] / par / 2)) * 2)
 
 
 def hdr_mix_note(plan, names):
@@ -294,6 +317,12 @@ class MainWindow(QMainWindow):
         self._info_chosen = False    # the user has folded or opened the info panel at some point (setting saved)
         self._fps_pushed = None      # frame rate last given to the timeline, graph and clip results
         self._side_narrow = None     # the side panel's rows are arranged for a narrow panel
+        self._closing = False        # the window is closing (late signals are ignored)
+        self._gl_told = False        # the "graphics could not start" message was shown
+        self._info_drag_h0 = None    # the info table's height when a drag of its edge began
+        self._align_wait = 0         # Auto-align: ticks spent waiting for the picture to settle
+        self._align_notes = []       # Auto-align: notes for its result line
+        self._dark_tb = False        # the dark title bar was asked for
         self.session_path = None
 
         # playback state
@@ -1162,7 +1191,7 @@ class MainWindow(QMainWindow):
         self.flicker_btn.toggled.connect(self._on_flicker)
         self.bars_btn.toggled.connect(self._on_bars)
         self.bars_chk.toggled.connect(self.bars_btn.setChecked)
-        self.bars_redetect.clicked.connect(self.redetect_bars)
+        self.bars_redetect.clicked.connect(self.detect_bars_here)
         self.roi_btn.clicked.connect(self.clear_roi)
         self.region_clear.clicked.connect(self.clear_roi)
         self.fit_btn.clicked.connect(c.fit)
@@ -1423,6 +1452,7 @@ class MainWindow(QMainWindow):
         self._closing = True
         for tm in self.findChildren(QTimer):     # nothing may touch the players once they are shut down
             tm.stop()
+        self._finish_saves()
         for j in list(self.active_jobs.values()):
             j.cancel()
         for j in self.findChildren(jobs.Job):    # still finishing (cancelled ones too): no longer the window's,
@@ -1444,6 +1474,19 @@ class MainWindow(QMainWindow):
         for sl in self.slots:
             sl.shutdown()
         super().closeEvent(ev)
+
+    def _finish_saves(self):
+        """While closing: pictures and exports still being written are let finish (a few seconds at most, never
+        more than SAVE_WAIT_AT_CLOSE) rather than left as half-written files."""
+        saving = self.active_jobs.get("save")
+        if saving is None or not saving.running:
+            return
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        try:
+            if not saving.wait(SAVE_WAIT_AT_CLOSE):
+                log.warning("closing while a save is still being written")
+        finally:
+            QApplication.restoreOverrideCursor()
 
     # ================================================================ jobs
     def _start_job(self, name, fn, done=None, failed=None, progress=None):
@@ -2117,7 +2160,7 @@ class MainWindow(QMainWindow):
         self._apply_pending_session()
 
     def _on_failed(self, i, err):
-        if getattr(self, "_closing", False):
+        if self._closing:
             return
         path = self.slots[i].path
         from .filecheck import explain_open_failure
@@ -2131,7 +2174,7 @@ class MainWindow(QMainWindow):
         if self.isVisible() and not self.canvas.gl_ok and not why:
             # nothing wrong with the file: this computer's graphics cannot show video (the picture area says so too)
             self._check_graphics()
-            if not getattr(self, "_gl_told", False):
+            if not self._gl_told:
                 self._gl_told = True                 # once, not once per video
                 dialogs.message(self, "This computer's graphics can't show the videos",
                                 "VidVsVid needs OpenGL 3.3. Updating the graphics driver usually fixes this. "
@@ -2157,10 +2200,16 @@ class MainWindow(QMainWindow):
         known once the reference has loaded)."""
         fps = self.ref_fps()
         for k in range(3):
-            new_t = self.off_t[k].value() / fps
-            if abs(new_t - self.slots[k].offset_t) > 1e-9:
-                self.slots[k].ring_drop()
-            self.slots[k].offset_t = new_t
+            self._take_offset(k, fps)
+
+    def _take_offset(self, k, fps):
+        """Slot k's time offset in seconds from its frame box (frames at the reference rate `fps`). Frames
+        cached at another offset are dropped."""
+        s = self.slots[k]
+        new_t = self.off_t[k].value() / fps
+        if abs(new_t - s.offset_t) > 1e-9:
+            s.ring_drop()
+        s.offset_t = new_t
 
     def _on_info(self, i, info):
         s = self.slots[i]
@@ -2346,7 +2395,7 @@ class MainWindow(QMainWindow):
         self._info_drag_room = self.canvas.height() + self.info_panel.height()
 
     def _info_drag_move(self, dy):
-        if getattr(self, "_info_drag_h0", None) is None:
+        if self._info_drag_h0 is None:
             return
         rest = self._info_rest()
         top = max(2 * INFO_ROW, self._info_drag_room - 200 - rest)
@@ -2570,7 +2619,7 @@ class MainWindow(QMainWindow):
     def _check_measure_stale(self):
         """"Measure this frame" results dim, with a note, once the frame on screen is no longer the measured one;
         back on that frame they are current again."""
-        m = getattr(self, "_measured", None)
+        m = self._measured
         if m is None or self._measuring:
             return
         n, tc = m
@@ -3533,11 +3582,7 @@ class MainWindow(QMainWindow):
 
     def _on_offsets(self, i):
         s = self.slots[i]
-        fps = self.ref_fps()
-        new_t = self.off_t[i].value() / fps
-        if abs(new_t - s.offset_t) > 1e-9:
-            s.ring_drop()
-        s.offset_t = new_t
+        self._take_offset(i, self.ref_fps())
         s.offset_px = (self.off_x[i].value(), self.off_y[i].value())
         self._update_timeline()
         if self.loaded():
@@ -3618,9 +3663,6 @@ class MainWindow(QMainWindow):
                                     "and detect again.", 6000)
         else:
             self.status.showMessage("Black bars measured on this frame.", 3000)
-
-    def redetect_bars(self):
-        self.detect_bars_here()
 
     def _bars_busy(self, i):
         return i in self._np_crop_pending or f"bars{i}" in self.active_jobs
@@ -3746,6 +3788,15 @@ class MainWindow(QMainWindow):
         self.crop_coded[i] = crop or (0, 0, 0, 0)
         for k in self.loaded():                     # the others too: nearly equal bars are made equal
             self._apply_crop(k)
+
+    def _picture_area(self, k):
+        """(crop in coded px or None, picture size in coded px) of slot k: the same picture area the screen
+        shows (black bars left out only while they are left out on screen)."""
+        s = self.slots[k]
+        cc = self._bars_coded(k) if s.crop else None
+        if cc and cc[2] > 0:
+            return cc, (cc[2], cc[3])
+        return None, tuple(s.coded or s.dims)
 
     def _bars_coded(self, i):
         """Picture area of slot i in coded pixels with its bars removed, or None when the video has no bars /
@@ -4060,9 +4111,15 @@ class MainWindow(QMainWindow):
         self.scopes.log_scale = b
         self.scopes.update()
 
+    def _scopes_in_view(self):
+        """True when part of the scopes is inside the Analyze tab's visible area (not scrolled out of sight)."""
+        vp = self.analyze_scroll.viewport()
+        top = self.scopes.mapTo(vp, QPoint(0, 0)).y()
+        return top < vp.height() and top + self.scopes.height() > 0
+
     def _schedule_scopes(self):
         if (self.scopes_chk.isChecked() and self.tabs.currentWidget() is self.analyze_scroll
-                and self.side.isVisible()):
+                and self.side.isVisible() and self._scopes_in_view()):
             if not self.scope_timer.isActive():
                 self.scope_timer.setInterval(400 if self.playing else 140)    # lighter while playing
                 self.scope_timer.start()
@@ -4072,11 +4129,12 @@ class MainWindow(QMainWindow):
         if not act or not self.canvas.gl_ok:
             self.scopes.set_data({})
             return
-        ref = self.canvas.ref_slot() if self.canvas.ref_slot() in act else act[0]
-        dw, dh = self.slots[ref].active_dims
-        w = 480
-        h = max(2, int(round(w * dh / dw)))
-        frames = self.canvas.capture(act, size=(w, h), decimate=True, filt=0)
+        if not self._scopes_in_view():                 # scrolled out of sight: no capture until it comes back
+            return
+        # each video is read at its own shape (fitted in 480 x 480): a version framed differently would otherwise
+        # get black borders that count as crushed blacks in the histogram, waveform and percentages
+        frames = self.canvas.capture(act, size={i: scope_size(self.slots[i].active_dims) for i in act},
+                                     decimate=True, filt=0)
         data = {}
         for i, arr in frames.items():
             wave = analysis.waveform_image(arr, width=300, height=96)
@@ -4113,15 +4171,8 @@ class MainWindow(QMainWindow):
         start_t = max(t0, -rs.offset_t, -ts.offset_t, 0.0)
         dur = (t1 - start_t) if use_range else None
 
-        def area(s, k):
-            dims_c = s.coded or s.dims
-            cc = self._bars_coded(k) if s.crop else None     # the same picture area the screen shows
-            if cc and cc[2] > 0:
-                return cc, (cc[2], cc[3])
-            return None, tuple(dims_c)
-
-        rcrop, rsize = area(rs, ref)
-        tcrop, tsize = area(ts, i)
+        rcrop, rsize = self._picture_area(ref)
+        tcrop, tsize = self._picture_area(i)
         # pixel shift of the test relative to the reference, in reference coded pixels
         sx = (rs.coded[0] / rs.dims[0]) if (rs.coded and rs.dims) else 1.0
         sy = (rs.coded[1] / rs.dims[1]) if (rs.coded and rs.dims) else 1.0
@@ -4274,7 +4325,7 @@ class MainWindow(QMainWindow):
         results, ref = dict(self.quality), self.quality_ref      # this analysis, even if a new one starts meanwhile
 
         def work(_job):
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            with util.atomic_open(path, newline="", encoding="utf-8-sig") as f:    # never a cut-off file
                 w = csv.writer(f)
                 w.writerow(["Video", "Reference", "Timeline time (s)", "Timecode", "VMAF", "PSNR-Y (dB)", "SSIM"])
                 for i, r in sorted(results.items()):
@@ -4343,7 +4394,9 @@ class MainWindow(QMainWindow):
             crop = self._bars_coded(i)          # bars are never picture quality – always measured without them
             size = (crop[2], crop[3]) if crop else tuple(s.coded or s.dims)
             info = self.infos.get(i)
+            # "size" is what the file stores; "shape" is that picture as it is shown (stretched pixels made square)
             plan[i] = {"path": s.path, "off": s.offset_t, "fps": s.fps or 25.0, "crop": crop, "size": size,
+                       "shape": shown_size(size, s.coded, s.dims),
                        "dur": s.duration, "packets": self.packets.get(i), "gpu": self._gpu(i),
                        "hdr": bool(info and (info.transfer or getattr(info, "hdr", False)))}
         names = {i: theme.SLOT_NAMES[i] for i in act}
@@ -4406,7 +4459,10 @@ class MainWindow(QMainWindow):
                     points.append(a + pos)
                     break
                 pos -= b - a
-        wmax = max(plan[i]["size"][0] for i in slots)
+        # frames are read and measured at the shape they are shown at (stretched pixels made square), so an HDV or
+        # DVD master is not called "framed differently" and its detail counts at the width the viewer sees
+        shape = {i: tuple(plan[i].get("shape") or plan[i]["size"]) for i in slots}
+        wmax = max(shape[i][0] for i in slots)
         per_point = []
         skipped = {}
         pool = ThreadPoolExecutor(max_workers=min(3, len(slots)))
@@ -4414,14 +4470,14 @@ class MainWindow(QMainWindow):
             for k, t in enumerate(points):
                 job.report(0.03 + 0.95 * k / len(points), f"point {k + 1} of {len(points)}  ({fmt_tc(t, tc_fps)})")
                 futs = {i: pool.submit(jobs.sample_luma, job, ff, plan[i]["path"], t + plan[i]["off"],
-                                       plan[i]["fps"], plan[i]["crop"], plan[i]["size"], 2, plan[i]["gpu"])
+                                       plan[i]["fps"], plan[i]["crop"], plan[i]["size"], 2, plan[i]["gpu"],
+                                       shape[i])
                         for i in slots}
                 got, bad = {}, None
-                for i in slots:
+                for i in slots:                  # every read is waited for: none is left running into the next point
                     frames, problem = futs[i].result()
-                    if problem or not frames:
+                    if (problem or not frames) and bad is None:
                         bad = (i, problem or "no frame")
-                        break
                     got[i] = frames
                 job.check()
                 if bad:
@@ -4429,7 +4485,7 @@ class MainWindow(QMainWindow):
                     continue
                 # both decoded frames go in together: detail is what they share, so grain does not count
                 mets = {i: pool.submit(lambda fr, sc: [quality.point_meters(fr, sc)], got[i],
-                                       plan[i]["size"][0] / wmax) for i in slots}
+                                       shape[i][0] / wmax) for i in slots}
                 entry = {"t": t, "thumb": {i: quality.thumb(got[i][0]) for i in slots},
                          "meters": {i: mets[i].result() for i in slots}}
                 per_point.append(entry)
@@ -4438,7 +4494,7 @@ class MainWindow(QMainWindow):
         for i, n in skipped.items():
             notes.append(f"{names[i]}: {n} point(s) skipped – damaged or missing data")
         # 3. drop points where the versions do not show the same picture (damage, freeze, misalignment)
-        aspects = {i: plan[i]["size"][0] / plan[i]["size"][1] for i in slots}
+        aspects = {i: shape[i][0] / shape[i][1] for i in slots}
         same_framing = max(aspects.values()) / min(aspects.values()) < 1.03
         if len(slots) > 1 and not same_framing:
             notes.append("The versions are framed differently (" +
@@ -4573,19 +4629,14 @@ class MainWindow(QMainWindow):
         ff = self.ffmpeg
         tc = self.t
 
-        def area(s, k):
-            """(crop in coded px or None, picture size in coded px)"""
-            cc = self._bars_coded(k) if s.crop else None     # the same picture area the screen shows
-            if cc and cc[2] > 0:
-                return cc, (cc[2], cc[3])
-            return None, tuple(s.coded or s.dims)
-
-        r_crop, r_size = area(rs, ref)
+        r_crop, r_size = self._picture_area(ref)
+        r_shape = shown_size(r_size, rs.coded, rs.dims)
         plan = []
         for i in others:
             s = self.slots[i]
-            t_crop, t_size = area(s, i)
-            same_frame = abs(t_size[0] / t_size[1] - r_size[0] / r_size[1]) <= 0.01 * r_size[0] / r_size[1]
+            t_crop, t_size = self._picture_area(i)
+            t_shape = shown_size(t_size, s.coded, s.dims)      # framing is compared as shown (stretched pixels)
+            same_frame = abs(t_shape[0] / t_shape[1] - r_shape[0] / r_shape[1]) <= 0.01 * r_shape[0] / r_shape[1]
             plan.append((i, s.path, s.offset_t, s.fps or F, t_crop, same_frame, self._gpu(i)))
         rplan = (rs.path, rs.offset_t, rs.duration, r_crop, r_size, self._gpu(ref))
         self.align_status.setText("Matching the motion of the clips…")
@@ -4681,7 +4732,7 @@ class MainWindow(QMainWindow):
             return
         act = self.loaded()
         ref = self.canvas.ref_slot()
-        notes = list(getattr(self, "_align_notes", []))
+        notes = list(self._align_notes)
         self._align_notes = []
         # wait until every clip shows the frame for the current time (the seeks after the new offsets are done)
         settled = True
@@ -4695,7 +4746,7 @@ class MainWindow(QMainWindow):
                 settled = False
         if not settled:
             self.canvas.update()
-        self._align_wait = getattr(self, "_align_wait", 0) + 1
+        self._align_wait += 1
         if not settled and self._align_wait < 60:
             QTimer.singleShot(150, self._align_space)
             self._align_notes = notes
@@ -4840,7 +4891,7 @@ class MainWindow(QMainWindow):
         import csv
         slots = sorted(infos)
         try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            with util.atomic_open(path, newline="", encoding="utf-8-sig") as f:    # never a cut-off file
                 w = csv.writer(f)
                 w.writerow(["Section", "Property"] + [f"{theme.SLOT_NAMES[s]}" for s in slots])
                 t = self.meta_table
@@ -4878,7 +4929,7 @@ class MainWindow(QMainWindow):
     # ================================================================ misc
     def showEvent(self, ev):
         super().showEvent(ev)
-        if not getattr(self, "_dark_tb", False):
+        if not self._dark_tb:
             self._dark_tb = True
             util.dark_title_bar(self)                  # like Settings and About (never raises)
 

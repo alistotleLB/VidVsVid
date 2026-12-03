@@ -1679,10 +1679,6 @@ class ScoreView(QWidget):
         self._fit_height()
         self.update()
 
-    @staticmethod
-    def _wrap(text, fm, width):
-        return _wrap_lines(text, fm, width)
-
     def tip_at(self, y):
         """The tooltip for the meter row at height `y`: what the row measures and which way is better. The
         Picture size row adds each video's exact size, which the row itself only names (HD, 4K …). None

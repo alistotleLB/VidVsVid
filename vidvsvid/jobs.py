@@ -54,11 +54,19 @@ class Job(QObject):
         self.running = False
         self.error_details = ""       # raw text behind the last failure (for a "Details" button)
         self._lock = threading.Lock()
+        self._thread = None
 
     def start(self):
         self.running = True
-        threading.Thread(target=self._run, daemon=True, name=self.name).start()
+        self._thread = threading.Thread(target=self._run, daemon=True, name=self.name)
+        self._thread.start()
         return self
+
+    def wait(self, timeout):
+        """Wait up to `timeout` seconds for the work to end; True when it has."""
+        if self._thread is not None:
+            self._thread.join(timeout)
+        return not self.running
 
     def _run(self):
         try:
@@ -626,8 +634,10 @@ def _damage(msg):
     return None
 
 
-def sample_luma(job, ffmpeg, path, t, fps, crop, size, nframes=2, gpu=False):
-    """Decode nframes consecutive frames starting at t as float32 luma (0..255) at native size.
+def sample_luma(job, ffmpeg, path, t, fps, crop, size, nframes=2, gpu=False, shape=None):
+    """Decode nframes consecutive frames starting at t as float32 luma (0..255) at native size (size = the
+    stored picture after the crop). shape = (w, h) the picture is shown at when its pixels are not square
+    (HDV, DVD): the frames are then stretched to it the way the player does.
     Returns (frames, problem) – problem is a short text when the data there looks damaged / missing."""
     fps = fps or 25.0
     seek = max(0.0, t - 0.25 / fps)
@@ -635,6 +645,9 @@ def sample_luma(job, ffmpeg, path, t, fps, crop, size, nframes=2, gpu=False):
     vf = []
     if crop:
         vf.append("crop={2}:{3}:{0}:{1}:exact=1".format(*crop))
+    if shape and (int(shape[0]), int(shape[1])) != (w, h):
+        w, h = int(shape[0]), int(shape[1])
+        vf.append(f"scale={w}:{h}:flags=bicubic")
     vf.append("format=gray16le")
     args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error", "-ss", f"{seek:.4f}", "-i", path,
             "-frames:v", str(nframes), "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-"]

@@ -7,6 +7,8 @@ import math
 
 import numpy as np
 
+from .analysis import IMMERKAER_SCALE, immerkaer, laplacian
+
 # ------------------------------------------------------------------ tiles
 TILE_COLS, TILE_ROWS = 6, 4
 TILE_FRAC = 0.09                 # tile width as a fraction of the picture width
@@ -67,8 +69,7 @@ def _grad_lap(y):
     """Forward differences (gx, gy) and the 4-neighbour Laplacian, all cropped to the same interior."""
     gx = y[1:-1, 2:] - y[1:-1, 1:-1]
     gy = y[2:, 1:-1] - y[1:-1, 1:-1]
-    lap = y[1:-1, :-2] + y[1:-1, 2:] + y[:-2, 1:-1] + y[2:, 1:-1] - 4 * y[1:-1, 1:-1]
-    return gx, gy, lap
+    return gx, gy, laplacian(y)
 
 
 def _best_shift(a, b, r=MAX_MOTION):
@@ -127,10 +128,9 @@ def tile_meters(y, scale=1.0, y_next=None):
 
     # --- noise / grain: Immerkær estimate in calm areas (no edges)
     calm = lstd < 3.0
-    k = (y[:-2, :-2] - 2 * y[:-2, 1:-1] + y[:-2, 2:] - 2 * y[1:-1, :-2] + 4 * y[1:-1, 1:-1] - 2 * y[1:-1, 2:]
-         + y[2:, :-2] - 2 * y[2:, 1:-1] + y[2:, 2:])
+    k = immerkaer(y)
     cm = calm[1:-1, 1:-1]
-    noise = float(math.sqrt(math.pi / 2) * np.mean(np.abs(k[cm])) / 6.0) if cm.sum() > 200 else float("nan")
+    noise = float(IMMERKAER_SCALE * np.mean(np.abs(k[cm]))) if cm.sum() > 200 else float("nan")
 
     # --- ringing / mosquito noise: extra high-frequency energy right next to strong edges compared with a
     #     zone a little further out from the same edges (texture is the same in both, ringing decays)

@@ -40,7 +40,7 @@ class Slot(QObject):
         self.rotated = False       # the file asks for a rotated picture (coded and shown frames differ)
         self.mips_dirty = True
         self._frame_pending = False
-        self.frame_serial = 0      # counts frames rendered – lets callers wait for the frame after a seek
+        self._mip_levels = False   # the texture's mipmap levels are allocated
         self.ctx = None
         self.tex = None
         self.fbo = None
@@ -56,6 +56,8 @@ class Slot(QObject):
         self.expect = None         # (frame number, t_lo, t_hi): the frame the last paused navigation asked for
         self.view_key = None       # showing ring[view_key] instead of mpv's frame (until mpv has caught up)
         self.view_t = None         # the time that cached frame stands for
+        self._cand = None          # (frame number, time, since): a frame that may be the expected one
+        self._cache_on_render = None   # (frame number, time): copy into the cache after the next render
         self._trash = []           # ring textures to delete (needs the GL context)
         # ---- reduced-size rendering while playing zoomed out
         self.render_scale = 1.0
@@ -84,7 +86,7 @@ class Slot(QObject):
         # asking for them blocks while mpv is busy decoding (50+ ms during a long-GOP seek)
         self._obs = {}
         self._dead = False
-        for name in ("time-pos", "eof-reached", "video-frame-info"):
+        for name in ("time-pos", "eof-reached", "video-frame-info", "seeking"):
             self.player.observe_property(name, self._observe)
 
         @self.player.event_callback("file-loaded")
@@ -431,15 +433,18 @@ class Slot(QObject):
         if self.ring_cap <= 0 or self.render_scale < 0.999 or not self.has_frame:
             self.expect = None
             return False
-        if self._get("seeking", False):
+        # pushed values: asking mpv directly every 20 ms would wait while it decodes (the frame steps stutter).
+        # The copy itself is checked against mpv's own answer once, in _cache_after_render. Nothing pushed yet
+        # (a file just opened) means not ready – never a direct read.
+        if self._obs.get("seeking", True):
             self._cand = None
             return False
-        tp = self._get("time_pos")
+        tp = self._obs.get("time-pos")
         key, lo, hi = ex
         if tp is None or not (lo < tp <= hi):
             self._cand = None
             return False
-        c = getattr(self, "_cand", None)
+        c = self._cand
         if c is None or c[0] != key or abs(c[1] - tp) > 1e-6:
             self._cand = (key, tp, now)
             return False
@@ -450,7 +455,7 @@ class Slot(QObject):
         return True
 
     def _cache_after_render(self):
-        job = getattr(self, "_cache_on_render", None)
+        job = self._cache_on_render
         if job is None:
             return
         self._cache_on_render = None
@@ -531,7 +536,6 @@ class Slot(QObject):
             # if a decoded frame exists, what we just rendered is it
             self.has_frame = True
             self._frame_pending = False
-            self.frame_serial += 1
         self.dirty = False
         self._cache_after_render()
         return True
@@ -548,7 +552,7 @@ class Slot(QObject):
             return
         if self.mips_dirty and self.tex:
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.tex)
-            if not getattr(self, "_mip_levels", False):
+            if not self._mip_levels:
                 GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAX_LEVEL, 1000)
                 self._mip_levels = True
             GL.glGenerateMipmap(GL.GL_TEXTURE_2D)

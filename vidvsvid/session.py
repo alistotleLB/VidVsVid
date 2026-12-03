@@ -7,6 +7,8 @@ import json
 import math
 import os
 
+from .util import atomic_open
+
 SESSION_EXT = ".vcsession"
 SESSION_FILTER = "VidVsVid session (*.vcsession);;All files (*)"
 VERSION = 2
@@ -33,17 +35,8 @@ def save(path, data):
     data["app"] = APP_MARK
     base = os.path.dirname(os.path.abspath(path))
     data["files_rel"] = [_rel(p, base) for p in (data.get("files") or [])]
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    os.replace(tmp, path)
+    with atomic_open(path, encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
 
 
 def _three(v):

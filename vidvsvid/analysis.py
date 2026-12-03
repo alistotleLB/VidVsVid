@@ -90,24 +90,34 @@ def ssim_luma(a, b, k=7):
     return float(np.mean(s))
 
 
+def immerkaer(y):
+    """Immerkær's noise kernel over the interior of a float plane (h-2, w-2). The noise std-dev is
+    IMMERKAER_SCALE * mean(|result|) over the pixels that count (used here and by quality.tile_meters)."""
+    return (y[:-2, :-2] - 2 * y[:-2, 1:-1] + y[:-2, 2:]
+            - 2 * y[1:-1, :-2] + 4 * y[1:-1, 1:-1] - 2 * y[1:-1, 2:]
+            + y[2:, :-2] - 2 * y[2:, 1:-1] + y[2:, 2:])
+
+
+IMMERKAER_SCALE = math.sqrt(math.pi / 2) / 6.0
+
+
+def laplacian(y):
+    """4-neighbour Laplacian over the interior of a float plane (h-2, w-2) (also quality._grad_lap)."""
+    return y[1:-1, :-2] + y[1:-1, 2:] + y[:-2, 1:-1] + y[2:, 1:-1] - 4 * y[1:-1, 1:-1]
+
+
 def noise_sigma(y):
     """Immerkær's fast noise estimate (std-dev in 0-255 units) on a luma plane."""
     if min(y.shape) < 3:
         return float("nan")
-    y = y.astype(np.float64)
-    c = (y[:-2, :-2] - 2 * y[:-2, 1:-1] + y[:-2, 2:]
-         - 2 * y[1:-1, :-2] + 4 * y[1:-1, 1:-1] - 2 * y[1:-1, 2:]
-         + y[2:, :-2] - 2 * y[2:, 1:-1] + y[2:, 2:])
-    return float(math.sqrt(math.pi / 2) * np.mean(np.abs(c)) / 6.0)
+    return float(IMMERKAER_SCALE * np.mean(np.abs(immerkaer(y.astype(np.float64)))))
 
 
 def detail_energy(y):
     """Variance of the Laplacian – a simple sharpness / fine-detail measure."""
     if min(y.shape) < 3:
         return float("nan")
-    y = y.astype(np.float64)
-    lap = y[1:-1, :-2] + y[1:-1, 2:] + y[:-2, 1:-1] + y[2:, 1:-1] - 4 * y[1:-1, 1:-1]
-    return float(np.var(lap))
+    return float(np.var(laplacian(y.astype(np.float64))))
 
 
 def compare_frames(ref_rgba, test_rgba):

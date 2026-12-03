@@ -1,13 +1,15 @@
 """Small helpers: paths, formatting, logging, locating external binaries."""
+import contextlib
 import logging
 import os
 import shutil
 import sys
+import tempfile
 
 APP_NAME = "VidVsVid"
 APP_TAGLINE = "Video Quality Comparison"
 OLD_APP_NAME = "VideoCompare"  # the app's name up to 2.3: its settings are carried over once (make_settings)
-APP_VERSION = "2.3.1"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
+APP_VERSION = "2.3.2"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
 # Kept for a later Pro version, hidden for now (Ali, 2026-12-02): "Measure this frame" (with Shift-drag regions)
 # and "Analyze whole clip". Their code still works; True shows them again.
 PRO_TOOLS = False
@@ -206,6 +208,24 @@ def dark_title_bar(widget) -> bool:
 
 
 # ---------------------------------------------------------------- formatting
+@contextlib.contextmanager
+def atomic_open(path, **kw):
+    """open(path, "w", **kw) that writes a temporary file next to it and puts it in place only once everything
+    was written: a failure (or the app closing) halfway leaves the old file as it was, never a cut-off one."""
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp",
+                               dir=os.path.dirname(os.path.abspath(path)))     # a name of its own, never shared
+    try:
+        with open(fd, "w", **kw) as f:
+            yield f
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def fmt_bitrate(bps):
     if not bps:
         return "—"

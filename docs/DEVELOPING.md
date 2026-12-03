@@ -14,7 +14,9 @@ Windows 10 or 11, 64-bit. `docs/ARCHITECTURE.md` explains how the parts fit toge
 1. Get the source: clone the repository or download it as a zip.
 2. Double-click **Setup.bat**. It finds or installs Python 3.12, creates a private environment in `.venv`,
    installs the pinned packages from `requirements.txt`, downloads `libmpv-2.dll` into `lib\` and offers to
-   install FFmpeg.
+   install FFmpeg. libmpv is pinned too: one tested build (`$MpvUrl` in `setup.ps1`), used only when the DLL's
+   SHA256 matches `$MpvDllSha256`. To move to a newer mpv, change both lines, run the full test suite and
+   update `THIRD-PARTY-NOTICES.md`.
 3. Start the app from source with **VidVsVid.bat** (you can drag video files onto it).
 
 FFmpeg: put `ffmpeg.exe` and `ffprobe.exe` into `bin\` (the build copies them from there), or have them on the
