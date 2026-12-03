@@ -110,6 +110,7 @@ class StandInJob(QObject):
     progress = Signal(float, str)
     done = Signal(object)
     failed = Signal(str)
+    finished = Signal()             # (jobs.Job's last signal; a stand-in never sends it)
     started = []
 
     def __init__(self, fn, name="job"):

@@ -4,6 +4,12 @@ What changed in each version of VidVsVid (called VideoCompare up to 2.3), newest
 file for its "What's new" window, so every version keeps the same shape: a `## version - date` line, then at
 most five short `- **Name**: what it does for you` items. Smaller changes are covered by the last line.
 
+## 2.3.1 - 2026-12-04
+- **Phone videos scored correctly**: videos filmed upright on a phone are now measured the right way up.
+- **A clearer winner**: the winner's badge only shows when one version really looks better.
+- **HDR next to SDR**: the score tells you when it compares an HDR version with an SDR one.
+- General performance and stability improvements.
+
 ## 2.3.0 - 2026-12-02
 - **New name and logo**: VideoCompare is now VidVsVid. Your settings, recent files and saved sessions carry over.
 - **Quick tour**: a short tour shows you around the first time you open the app.

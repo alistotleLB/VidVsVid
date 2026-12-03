@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel, Q
                                QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolButton, QToolTip,
                                QWidget)
 
-from . import theme, util
+from . import quality, theme, util
 from .metadata import NEUTRAL_LABELS
 from .util import fit_name, fmt_duration, fmt_tc, name_parts
 
@@ -1756,12 +1756,15 @@ class ScoreView(QWidget):
         gap = 8
         tw = (W - 8 - gap * (n - 1)) / max(1, n)
         if p:
-            top = [res["scores"][s]["score"] for s in slots]
-            badge = n > 1 and sum(1 for v in top if abs(v - max(top)) < 1e-9) == 1   # a tie for first: no badge
+            top = sorted((res["scores"][s]["score"] for s in slots), reverse=True)
+            # outline and badge only when the verdict names a winner: closer than quality.SAME_WITHIN it says
+            # the versions "look about the same" (81.4 and 80.9 both show 81)
+            badge = n > 1 and top[0] - top[1] >= quality.SAME_WITHIN
             for k, s in enumerate(slots):
                 r = QRectF(4 + k * (tw + gap), 4, tw, self.CARD_H)
                 col = QColor(theme.SLOT_COLORS[s])     # the winner is outlined in its own colour
-                p.setPen(QPen(col if s == best else QColor(theme.BORDER), 2 if s == best else 1))
+                won = s == best and badge
+                p.setPen(QPen(col if won else QColor(theme.BORDER), 2 if won else 1))
                 p.setBrush(QColor(theme.PANEL2))
                 p.drawRoundedRect(r, 10, 10)
                 # one line, in the middle of the card: the letter's disc, then the score. Nothing else, so a

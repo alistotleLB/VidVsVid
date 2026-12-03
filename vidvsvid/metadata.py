@@ -28,6 +28,8 @@ class VideoInfo:
     matrix: str = "bt709"                            # for ffmpeg's in_color_matrix
     deep: bool = False                               # > 8 bit
     codec_id: str = ""                               # ffmpeg / mpv codec name, e.g. "h264", "hevc", "av1"
+    hdr: bool = False                                # an HDR picture of any kind (also Dolby Vision profile 5,
+                                                     # whose transfer stays "": see build_from_ffprobe)
 
 
 # ------------------------------------------------------------------ helpers
@@ -344,7 +346,8 @@ def build_from_ffprobe(path, probe, frame, mpvd):
     return VideoInfo(path=path, sections=[("General", general), ("Video", video), ("Color/ HDR", color), ("Audio", audio)],
                      summary=summ, fps=fps, duration=dur or 0.0, width=w, height=h, source="ffprobe",
                      transfer=transfer, matrix=mat, deep=bool(depth and depth > 8),
-                     codec_id=str(vs.get("codec_name") or "").lower())
+                     codec_id=str(vs.get("codec_name") or "").lower(),
+                     hdr=bool(transfer) or (hdr_label.startswith("Dolby Vision") and "base layer: none" in hdr_label))
 
 
 # ------------------------------------------------------------------ mpv fallback

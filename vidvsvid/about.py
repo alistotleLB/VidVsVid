@@ -90,7 +90,9 @@ def run(dlg):
         dlg.setModal(False)
         dlg.show()
         return None
-    return dlg.exec()
+    result = dlg.exec()
+    dlg.deleteLater()           # closed for good: freed (with its connection to the update checker), never piled up
+    return result
 
 
 def _label(text, name=None, wrap=True, align=None):

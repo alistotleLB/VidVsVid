@@ -195,8 +195,13 @@ class Slot(QObject):
         dw, dh = self._get("dwidth"), self._get("dheight")
         vp0 = self._get("video_params") or {}
         if vp0.get("w") and vp0.get("h"):
-            self.coded = (int(vp0["w"]), int(vp0["h"]))
-            self.rotated = bool(int(vp0.get("rotate") or 0) % 360)
+            rot = int(vp0.get("rotate") or 0) % 360
+            # mpv gives the stored size, before the turn a phone video asks for; FFmpeg (every measurement)
+            # hands out frames already turned upright. So the coded size is kept upright too: a 1920x1080 frame
+            # shown upright is (1080, 1920), and display px map onto it by scaling alone.
+            w, h = int(vp0["w"]), int(vp0["h"])
+            self.coded = (h, w) if rot in (90, 270) else (w, h)
+            self.rotated = bool(rot)
         if not (dw and dh):
             vp = self._get("video_out_params") or vp0
             dw, dh = vp.get("dw"), vp.get("dh")

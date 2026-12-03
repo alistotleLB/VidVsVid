@@ -37,13 +37,16 @@ TIMEOUT_TEXT = "FFmpeg took too long and was stopped."
 
 
 class Job(QObject):
-    """Run fn(job) on a thread. fn may call job.report(fraction, text) and job.check() (raises if cancelled)."""
+    """Run fn(job) on a thread. fn may call job.report(fraction, text) and job.check() (raises if cancelled).
+    `finished` always fires last, also after a cancel: connect it to deleteLater so a job with a parent is freed
+    on the window's thread once its work is over."""
     progress = Signal(float, str)
     done = Signal(object)
     failed = Signal(str)
+    finished = Signal()
 
-    def __init__(self, fn, name="job"):
-        super().__init__()
+    def __init__(self, fn, name="job", parent=None):
+        super().__init__(parent)
         self.fn = fn
         self.name = name
         self.cancelled = False
@@ -61,16 +64,25 @@ class Job(QObject):
         try:
             res = self.fn(self)
             if not self.cancelled:
-                self.done.emit(res)
+                self._emit(self.done, res)
         except Cancelled:
             pass
         except Exception as e:  # noqa: BLE001
             log.exception("%s failed", self.name)
             self.error_details = getattr(e, "details", "") or ""
             if not self.cancelled:
-                self.failed.emit(str(e))
+                self._emit(self.failed, str(e))
         finally:
             self.running = False
+            self.fn = None            # let go of what the work held (frames to save, file lists) as soon as it ends
+            self._emit(self.finished)
+
+    def _emit(self, signal, *args):
+        """A job still finishing while the app closes may outlive its Qt side: then there is no one to tell."""
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            log.debug("%s: nothing left to tell (closing)", self.name)
 
     def report(self, frac, text=""):
         if not self.cancelled:
@@ -297,7 +309,7 @@ def clip_bars(job, ffmpeg, path, rounds, thresh, exact=False, enough=8):
 
     def frame(t, at_time, timeout):
         args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error", *([] if at_time else ["-noaccurate_seek"]),
-                "-ss", f"{t:.3f}", "-noautorotate", "-i", path, "-frames:v", "1", "-an", "-sn", "-vf", "format=gray",
+                "-ss", f"{t:.3f}", "-i", path, "-frames:v", "1", "-an", "-sn", "-vf", "format=gray",
                 "-f", "image2pipe", "-c:v", "pgm", "-"]
         rc, out, _err = job.run(args, timeout=timeout, low_priority=True)
         y = _pgm(out) if rc == 0 else None

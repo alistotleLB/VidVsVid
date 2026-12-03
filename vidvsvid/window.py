@@ -5,6 +5,7 @@ import os
 import textwrap
 import threading
 import time
+import weakref
 
 import numpy as np
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
@@ -76,6 +77,19 @@ def side_width(win_w):
 
 def log_path():
     return os.path.join(data_dir(), "vidvsvid.log")
+
+
+def hdr_mix_note(plan, names):
+    """[one warning] when some versions are HDR and others are not, else []. The score reads the stored
+    picture, and an HDR signal stores contrast differently, so it can read as softer than it looks."""
+    hdr = [names[i] for i in sorted(plan) if plan[i].get("hdr")]
+    sdr = [names[i] for i in sorted(plan) if not plan[i].get("hdr")]
+    if not hdr or not sdr:
+        return []
+
+    def who(n):
+        return (", ".join(n[:-1]) + " and " + n[-1] if len(n) > 1 else n[0]) + (" are" if len(n) > 1 else " is")
+    return [f"{who(hdr)} HDR and {who(sdr)} not, so the score can make HDR look softer than it is"]
 
 
 def _plain_failure(msg, fallback):
@@ -270,6 +284,7 @@ class MainWindow(QMainWindow):
         self.quality_ref = None
         self.hdr_cache = {}          # slot -> (key, nits array)
         self.hdr_pending = {}
+        self.hdr_failed = {}         # slot -> (path, key) of the last frame whose HDR values could not be read
         self.active_jobs = {}        # name -> Job
         self._align_busy = False     # Auto-align is working (its job, then the position match on screen)
         self._measuring = False      # "Measure this frame" is working
@@ -1410,6 +1425,9 @@ class MainWindow(QMainWindow):
             tm.stop()
         for j in list(self.active_jobs.values()):
             j.cancel()
+        for j in self.findChildren(jobs.Job):    # still finishing (cancelled ones too): no longer the window's,
+            j.cancel()                           # so closing it cannot delete them under their worker thread
+            j.setParent(None)
         # stop the players before their video outputs are taken away – otherwise mpv reports
         # "video output initialization failed" for every open file while the window closes
         for sl in self.slots:
@@ -1432,16 +1450,27 @@ class MainWindow(QMainWindow):
         old = self.active_jobs.get(name)
         if old is not None:
             old.cancel()
+        # The window owns the job and deletes it on its own thread once the work is over (also after a cancel).
         job = jobs.Job(fn, name)
+        job.setParent(self)
+        job.finished.connect(job.deleteLater)
         self.active_jobs[name] = job
+        # The handlers below hold the job only weakly. Its signals keep them alive from the C++ side, where
+        # Python's garbage collector cannot see the loop, so a strong hold kept every finished job (and what its
+        # work held: a 4K frame save, ~66 MB a video) until the app closed.
+        ref = weakref.ref(job)
+
+        def current():
+            j = ref()
+            return j is not None and self.active_jobs.get(name) is j
 
         def _cleanup(*_a):
-            if self.active_jobs.get(name) is job:
+            if current():
                 del self.active_jobs[name]
 
         def live(fn):
             # signals sent just before a cancel still arrive (queued): only the current job of this name counts
-            return lambda *a: fn(*a) if self.active_jobs.get(name) is job else None
+            return lambda *a: fn(*a) if current() else None
         if done:
             job.done.connect(live(done))
         if failed:
@@ -1852,8 +1881,9 @@ class MainWindow(QMainWindow):
         self._np_crop_pending.discard(slot)
         self._bars_measured.discard(slot)
         self._bars_here.discard(slot)
-        if self._after_bars:                 # something was waiting for the bars of the videos as they were
-            self._after_bars[1].setText("Stopped – a video changed.")
+        if self._bars_waiting:               # something was waiting for the bars of the videos as they were
+            for _fn, label in self._bars_waiting:
+                label.setText("Stopped – a video changed.")
             if self._score_waiting():
                 self._end_score_ui()
             self._after_bars = None
@@ -1891,6 +1921,11 @@ class MainWindow(QMainWindow):
 
     def load(self, slot, path):
         log.info("load %s: %s", theme.SLOT_NAMES[slot], path)
+        data = self._pending_session
+        if data and (data["files"][slot] if slot < len(data["files"]) else None) != path:
+            # another video than the session's, while it still waits for its own: its alignment, layout and
+            # zoom belong to those videos, never to this one
+            self._pending_session = None
         first = not self.loaded()
         self._bf_cancel()
         if self.bars_auto.isChecked() and not self.bars_btn.isChecked():
@@ -1914,7 +1949,10 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         self._after_slots_changed()
 
-    def clear_slot(self, slot):
+    def clear_slot(self, slot, keep_session=False):
+        """keep_session: a session's video that failed to open (the session restores the others)."""
+        if not keep_session:
+            self._pending_session = None    # a closed video ends the wait: the session's settings fit no more
         self._bf_cancel()
         self.slots[slot].clear()
         self._forget_results(slot)
@@ -2105,7 +2143,7 @@ class MainWindow(QMainWindow):
             dialogs.message(self, "Could not open video",
                             f"{name}\n\nThis file could not be opened as a video. It may be damaged, or in a format "
                             "VidVsVid cannot play.", details=f"{path}\n{err}", kind="warning")
-        self.clear_slot(i)
+        self.clear_slot(i, keep_session=True)
         data = self._pending_session
         if data and i < len(data.get("files") or []) and data["files"][i]:
             data["files"][i] = None             # the session stops waiting for this video and restores the rest
@@ -2239,7 +2277,18 @@ class MainWindow(QMainWindow):
 
     def _score_waiting(self):
         """The score was pressed and waits for black-bar measurements to finish (_wait_for_bars)."""
-        return bool(self._after_bars) and self._after_bars[0] == self.score_videos
+        return any(fn == self.score_videos for fn, _label in self._bars_waiting)
+
+    # Actions waiting for running black-bar measurements, in the order they asked: [(action, its status label)].
+    # Score and Auto-align can both wait at once; each carries on when the bars are in.
+    @property
+    def _after_bars(self):
+        """The first waiting (action, label), or None."""
+        return self._bars_waiting[0] if self._bars_waiting else None
+
+    @_after_bars.setter
+    def _after_bars(self, v):
+        self._bars_waiting = [v] if v else []
 
     def _tell(self, label, text, ms=4000):
         """Say why an action did not run next to its button, and in the status bar as before."""
@@ -2384,7 +2433,7 @@ class MainWindow(QMainWindow):
     def open_session(self, path):
         try:
             data = session.load(path)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, OverflowError, RecursionError) as e:   # (absurd numbers, endless nesting)
             plain = str(e) if str(e) == "This is not a VidVsVid session file." else \
                 "The file could not be read. It may be damaged or no longer there."
             dialogs.message(self, "Could not open the session", f"{os.path.basename(path)}\n\n{plain}",
@@ -2409,14 +2458,18 @@ class MainWindow(QMainWindow):
         self.t = float(data.get("time", 0.0) or 0.0)
         # view options that do not depend on the videos
         c = self.canvas
-        self.filter_combo.setCurrentIndex(int(data.get("filter", c.filter)))
-        self.channel_combo.setCurrentIndex(int(data.get("channel", 0)))
-        self.enh_combo.setCurrentIndex(int(data.get("enhance", 0)))
+
+        def pick(combo, v):                 # an item this build does not have (a newer one's): left as it is
+            if 0 <= int(v) < combo.count():
+                combo.setCurrentIndex(int(v))
+        pick(self.filter_combo, data.get("filter", c.filter))
+        pick(self.channel_combo, data.get("channel", 0))
+        pick(self.enh_combo, data.get("enhance", 0))
         self.enh_slider.setValue(int(data.get("enh_slider", self.enh_slider.value())))
         self.bars_btn.setChecked(bool(data.get("ignore_bars", False)))
         self.grid_btn.setChecked(bool(data.get("grid", True)))
         d = data.get("diff") or {}
-        self.style_combo.setCurrentIndex(int(d.get("style", c.diff_style)))
+        pick(self.style_combo, d.get("style", c.diff_style))
         self.gain_slider.setValue(int(d.get("gain_slider", self.gain_slider.value())))
         self.thresh_spin.setValue(float(d.get("thresh", c.diff_thresh)))
         if data.get("wipe_orient") in WIPE_ORIENT:
@@ -2441,14 +2494,15 @@ class MainWindow(QMainWindow):
             return
         self._pending_session = None
         c = self.canvas
+        # the reference first: offsets are counted in its frames, and changing it re-counts them
+        ref = int(data.get("ref", 0))
+        if ref in self.loaded():
+            self.ref_combo.setCurrentIndex(ref)
         for i, o in enumerate(data.get("offsets", [])[:3]):
             if self.slots[i].has_media:
                 self.off_t[i].setValue(int(o.get("t", 0)))
                 self.off_x[i].setValue(float(o.get("x", 0)))
                 self.off_y[i].setValue(float(o.get("y", 0)))
-        ref = int(data.get("ref", 0))
-        if ref in self.loaded():
-            self.ref_combo.setCurrentIndex(ref)
         a = data.get("audio", 0)
         self.audio_combo.setCurrentIndex(3 if a == -1 else int(a))
         c.single = int(data.get("single", 0))
@@ -3647,16 +3701,18 @@ class MainWindow(QMainWindow):
         is in, so it measures the picture area the screen is about to show. label says so meanwhile."""
         if not any(f"bars{i}" in self.active_jobs for i in self.loaded()):
             return False
-        self._after_bars = (then, label)
+        if all(fn != then for fn, _label in self._bars_waiting):     # (asked twice: it runs once)
+            self._bars_waiting.append((then, label))
         label.setText("Measuring black bars first…")
         return True
 
     def _bars_settled(self):
         """Something waited for the bars (_wait_for_bars): carry on once no measurement is running."""
-        if self._after_bars and not any(f"bars{i}" in self.active_jobs for i in range(3)):
-            (fn, label), self._after_bars = self._after_bars, None
-            label.setText("")
-            fn()
+        if self._bars_waiting and not any(f"bars{i}" in self.active_jobs for i in range(3)):
+            waiting, self._bars_waiting = self._bars_waiting, []
+            for fn, label in waiting:
+                label.setText("")
+                fn()
 
     def _numpy_crop(self):
         for i in list(self._np_crop_pending):
@@ -3800,7 +3856,10 @@ class MainWindow(QMainWindow):
 
     # ================================================================ HDR nits
     def _request_hdr(self):
-        if self.playing or not self.ffmpeg:
+        # only while the values can be seen: the pixel read-out on and the mouse over a picture (a full-size
+        # FFmpeg decode per HDR video otherwise ran after every pause, seek and frame step). Hovering later asks
+        # again (nits_at).
+        if self.playing or not self.ffmpeg or not (self.canvas.pixel_info and self.canvas.hover):
             return
         for i in self.loaded():
             info = self.infos.get(i)
@@ -3811,8 +3870,9 @@ class MainWindow(QMainWindow):
             if tp is None:
                 continue
             key = round(tp, 3)
-            if self.hdr_cache.get(i, (None,))[0] == key or self.hdr_pending.get(i) == key:
-                continue
+            if (self.hdr_cache.get(i, (None,))[0] == key or self.hdr_pending.get(i) == key
+                    or self.hdr_failed.get(i) == (s.path, key)):
+                continue                    # (a frame FFmpeg could not read is not asked for again on every repaint)
             self.hdr_pending[i] = key
             path, ff, fps, tr, mat = s.path, self.ffmpeg, s.fps, info.transfer, info.matrix
             w, h = s.coded
@@ -3823,10 +3883,15 @@ class MainWindow(QMainWindow):
                 return jobs.decode_hdr_planes(raw, w, h, tr)
 
             self._start_job(f"hdr{i}", work, done=lambda arr, i=i, key=key, path=path: self._on_hdr(i, key, path, arr),
-                            failed=lambda msg, i=i: self.hdr_pending.pop(i, None))
+                            failed=lambda msg, i=i, key=key, path=path: self._on_hdr(i, key, path, None))
 
     def _on_hdr(self, i, key, path, arr):
         self.hdr_pending.pop(i, None)
+        if arr is None:
+            self.hdr_failed[i] = (path, key)
+            self.overlay.update()           # "measuring…" makes way for nothing rather than waiting for ever
+        else:
+            self.hdr_failed.pop(i, None)    # one per video: back on that frame after another, it is tried again
         if self.slots[i].path != path or arr is None:
             return
         self.hdr_cache[i] = (key, arr)
@@ -3841,6 +3906,8 @@ class MainWindow(QMainWindow):
             return "(pause to measure)"
         tp = s.time_pos()
         c = self.hdr_cache.get(slot)
+        if tp is not None and self.hdr_failed.get(slot) == (s.path, round(tp, 3)):
+            return None                     # FFmpeg could not read this frame: no HDR values to show
         if tp is None or not c or c[0] != round(tp, 3):
             if not self.hdr_timer.isActive() and slot not in self.hdr_pending:
                 self.hdr_timer.start()
@@ -4275,8 +4342,10 @@ class MainWindow(QMainWindow):
             s = self.slots[i]
             crop = self._bars_coded(i)          # bars are never picture quality – always measured without them
             size = (crop[2], crop[3]) if crop else tuple(s.coded or s.dims)
+            info = self.infos.get(i)
             plan[i] = {"path": s.path, "off": s.offset_t, "fps": s.fps or 25.0, "crop": crop, "size": size,
-                       "dur": s.duration, "packets": self.packets.get(i), "gpu": self._gpu(i)}
+                       "dur": s.duration, "packets": self.packets.get(i), "gpu": self._gpu(i),
+                       "hdr": bool(info and (info.transfer or getattr(info, "hdr", False)))}
         names = {i: theme.SLOT_NAMES[i] for i in act}
 
         tc_fps = self.ref_fps()
@@ -4425,6 +4494,7 @@ class MainWindow(QMainWindow):
                     f"{fmt_tc(min(hi, 1e9), tc_fps)}")
         bars = [f"{names[i]}: black bars left out ({plan[i]['crop'][2]}×{plan[i]['crop'][3]} picture measured)"
                 for i in slots if plan[i]["crop"]]
+        notes = hdr_mix_note(plan, names) + notes
         return {"slots": slots, "scores": scores, "pooled": pooled, "best": best, "rows": rows,
                 "verdict": verdict, "note": "  ·  ".join(notes), "measured": "; ".join([measured] + bars)}
 
@@ -4436,8 +4506,8 @@ class MainWindow(QMainWindow):
 
     def _end_score_ui(self):
         self.active_jobs.pop("score", None)         # (its last signal is being handled: it no longer counts)
-        if self._score_waiting():                   # it was still waiting for the black bars
-            self._after_bars = None
+        if self._score_waiting():                   # it was still waiting for the black bars (others keep waiting)
+            self._bars_waiting = [w for w in self._bars_waiting if w[0] != self.score_videos]
         self.score_view.set_running(False)
         self._update_score_intro()
         self.score_cancel.setEnabled(False)

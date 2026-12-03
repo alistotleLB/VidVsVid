@@ -28,7 +28,7 @@ video data (`jobs.py`).
 | `analysis.py` | Frame maths with NumPy: per-frame metrics, black-bar detection, alignment in time and position. |
 | `quality.py` | The no-reference score: meters (detail, blocking, banding, ringing, grain), the 0–100 score and the plain-words verdict. |
 | `metadata.py` | Turns ffprobe (or mpv) output into the Info table. `filecheck.py`: why a file will not open (unfinished download, empty, missing). |
-| `session.py` | `.vcsession` files. `load()` is the one place that checks, repairs and fills in; versions only add fields. |
+| `session.py` | `.vcsession` files. `load()` is the one place that checks, repairs and fills in, every field (an unusable value is removed, so the window uses its default); versions only add fields. A session waits for its videos to load (`MainWindow._pending_session`); opening or closing another video ends the wait. Its reference is restored before its offsets (they are counted in the reference's frames). |
 | `about.py` | The app's own small windows: `MessageDialog` (every message), `AboutDialog`, `WhatsNewDialog`. `dialogs.py` is the one entry point the rest of the app calls. Their look ("End credits", from `docs/mockups/direction-c.png`) is defined once at the top of the file: colours, text sizes and `update_band` (the yellow band shown only when a newer version is ready). About opens with the logo as the artwork stacks it: the mark, the name (`logotype`: the artwork's own lettering, `assets/wordmark.png`, with a plain-text fallback) and the tagline (`util.APP_TAGLINE`). |
 | `tour.py` | First-run tour, drawn on top of the main window. Steps come from `MainWindow.tour_steps()`. |
 | `updates.py` | Version comparison, reading `CHANGELOG.md` for "What's new", the update check against GitHub's newest release, and `startup_plan()` (tour on a fresh install, What's new after an update). No window code. |
@@ -50,8 +50,14 @@ video data (`jobs.py`).
   is the one place that turns them into the picture area: it first makes nearly equal bars of the open videos
   equal (`analysis.shared_bars`), then drops bars under 1 % of the frame. "Detect on this frame" runs the same
   job on the one frame on screen. The picture on screen is only measured without FFmpeg or for a rotated
-  video. How dark counts as black is fixed in the code (`analysis.BAR_THRESHOLD`, video level 24), not a setting. The quality
-  score waits for running measurements (`_after_bars`).
+  video. How dark counts as black is fixed in the code (`analysis.BAR_THRESHOLD`, video level 24), not a setting. Score
+  and Auto-align wait for running measurements (`_wait_for_bars`; both can wait at once, each runs once the
+  bars are in; `_after_bars` is the first one waiting).
+* **Phone videos (turned pictures).** mpv reports the stored frame size before the turn the file asks for;
+  FFmpeg hands out every frame already turned upright. `Slot.coded` is therefore kept upright (a stored
+  1920×1080 frame shown upright is `(1080, 1920)`), so "coded pixels" everywhere (bars, the score, Auto-align,
+  HDR read-out) mean the upright frame, and display pixels map onto them by scaling alone. No FFmpeg call may
+  use `-noautorotate`.
 * **GL context.** Anything touching textures runs between `makeCurrent()` and `doneCurrent()`. mpv render
   contexts are freed before their players shut down.
 * **"Lighter playback"** renders zoomed-out playing video smaller than real size. `capture()` goes back to full
@@ -69,7 +75,8 @@ video data (`jobs.py`).
 * **Colours.** `theme.BRAND_YELLOW` (the logo's yellow) is the only yellow: video B, notes on the picture,
   warnings, the update band. A video's colour follows it everywhere (chip, picture label, info column, score
   card, every bar of the score rows); the winning score card is outlined in its own video's colour and carries
-  the logo's tick badge (`widgets.draw_tick_badge`), never on a tie. The accent blue is for the selected, the
+  the logo's tick badge (`widgets.draw_tick_badge`), only when the verdict names a winner (ahead by at least
+  `quality.SAME_WITHIN` = 2 points; closer, it says "about the same"). The accent blue is for the selected, the
   focused and the one filled main button (`QPushButton#primary`: Score videos, the tour's Next).
 * **The score panel** (`widgets.ScoreView`, hand-drawn). A card is one line, centred: the video's letter in
   its disc, then the score (30 px, centred on the digits' own height). Nothing else is in a card; the winner's
@@ -79,7 +86,8 @@ video data (`jobs.py`).
   tooltip (`ScoreView.ROWS`, `tip_at`): 20 plain words at most, saying whether higher or lower is better
   (`tests/test_score_panel.py` counts). Picture size is a name (`quality.size_name`: SD, HD, Full HD, 2K,
   4K …); the exact pixels are in that row's tooltip. Under the rows comes only what went wrong while measuring
-  (an unfinished file, skipped points); how it was measured goes to the log.
+  (an unfinished file, skipped points, an HDR version next to an SDR one: `window.hdr_mix_note`); how it was
+  measured goes to the log.
 * **How many sample points.** The score measures at `window.SCORE_POINTS` = 24 places; there is no setting
   (a Quick 12 / Normal 24 / Thorough 48 list was removed on 2026-12-02). Measured on six encodes of a
   3¼-minute 1080p film, nine comparisons, every evenly spread starting position, against 192 points: 12 points
@@ -90,6 +98,15 @@ video data (`jobs.py`).
 * **Finished FFmpeg runs leave the job.** `Job.run` takes its process out of `job.procs` when it ends. On
   Windows a `Popen` keeps everything it read, so a job that kept them held every decoded frame until it ended
   (13 GB while scoring 4K test clips).
+* **Finished jobs are freed.** `MainWindow._start_job` makes the window the job's parent and deletes it on the
+  window's thread when `Job.finished` fires (always last, also after a cancel); `Job` drops its work function
+  then. The handlers connected to a job's signals hold it only weakly: a strong hold is a loop Python cannot
+  see (the signal keeps the handler alive from C++), which kept every job and what its work held (a 4K frame
+  save: ~66 MB a video) until the app closed. The app's own small windows are deleted after they close
+  (`about.run`), and full-size capture targets after each `capture()` (`canvas.CAPTURE_KEEP_PX`).
+* **HDR read-out.** The real HDR values of a frame are read by FFmpeg only while the pixel read-out is on and
+  the mouse is over a picture (`_request_hdr`); a frame FFmpeg could not read is not asked for again
+  (`hdr_failed`).
 * **Text sizes.** 13 px is the base of the main window and Settings (`theme.py`); 12 px is only for captions
   that are not needed to do the work: the status bar's hint, group titles, and grey explanation lines marked
   with `_muted(..., caption=True)` (style rule `QLabel#muted[caption="true"]`). Grey lines that report a result

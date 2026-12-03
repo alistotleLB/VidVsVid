@@ -168,10 +168,11 @@ class UpdateChecker(QObject):
     def _work(self):
         try:
             state = read_release(fetch_latest())
-        except (OSError, ValueError, urllib.error.URLError) as e:
-            log.info("update check failed: %s", e)
+        except Exception as e:  # noqa: BLE001 - any failure (a connection cut mid-answer raises http.client's
+            log.info("update check failed: %s", e)      # own errors) must end as "couldn't check", never stuck
             state = {"status": "failed"}
-        self._busy = False
+        finally:
+            self._busy = False
         self._set(state)
 
     def _set(self, state):

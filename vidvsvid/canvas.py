@@ -31,7 +31,8 @@ ENHANCE = ("Off", "Detail boost (sharpen ×)", "High-pass – artifacts only", "
 ENHANCE_SHORT = ("off", "detail boost", "high-pass", "block edges", "banding")
 WIPE_ORIENT = ("v", "h", "d")
 BG = (0.055, 0.060, 0.075)
-EMPTY_STRIP_SIDE = 84      # logical px: width of the free slot's "+" strip beside open videos (side by side)
+CAPTURE_KEEP_PX = 1_000_000  # capture targets up to this many pixels (the scopes' small ones) are kept for reuse
+EMPTY_STRIP_SIDE = 84     # logical px: width of the free slot's "+" strip beside open videos (side by side)
 EMPTY_STRIP_STACK = 56     # logical px: its height when stacked
 
 VERT = """#version 330 core
@@ -506,14 +507,15 @@ class GLCanvas(QOpenGLWidget):
             cal.shutdown()
         self.gl_ok = False
 
-    def _free_tmp(self):
-        for fbo, tex, _ in self._tmp.values():
+    def _free_tmp(self, larger_than=0):
+        """Free the capture targets (only those with more than `larger_than` pixels). Needs the GL context."""
+        for key in [k for k in self._tmp if k[0] * k[1] > larger_than]:
+            fbo, tex, _ = self._tmp.pop(key)
             try:
                 GL.glDeleteFramebuffers(1, [fbo])
                 GL.glDeleteTextures([tex])
             except Exception:  # noqa: BLE001
                 log.debug("tmp target cleanup failed", exc_info=True)
-        self._tmp.clear()
 
     # ------------------------------------------------------------ geometry
     def dpr(self):
@@ -1053,6 +1055,9 @@ class GLCanvas(QOpenGLWidget):
             GL.glBindVertexArray(0)
             GL.glUseProgram(0)
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
+            # full-size targets (saved frames, measurements: ~66 MB each at 4K) are rare: freed straight away;
+            # the small ones the scopes use every 400 ms are kept
+            self._free_tmp(larger_than=CAPTURE_KEEP_PX)
         finally:
             self.doneCurrent()
             for s, scale in reduced:
