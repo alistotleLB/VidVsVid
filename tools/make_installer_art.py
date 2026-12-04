@@ -32,7 +32,6 @@ def side(path):
     y = 92 + mark.height() + 16
     if not name.isNull():                         # no text drawn here: offscreen Qt may have no fonts
         p.drawPixmap(int((w - name.width()) / 2), y, name)
-    p.fillRect(QRectF(0, h - 4, w, 4), QColor(theme.BRAND_YELLOW))     # the one yellow, as a thin base line
     p.end()
     if not img.save(path, "BMP"):
         raise SystemExit(f"could not write {path}")
@@ -45,8 +44,8 @@ def header(path):
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    mark = make_app_mark(34, dpr=1.0)
-    p.drawPixmap(w - mark.width() - 14, (h - mark.height()) // 2, mark)
+    mark = make_app_mark(30, dpr=1.0)
+    p.drawPixmap(w - mark.width() - 24, (h - mark.height()) // 2, mark)     # clear of the window's right edge
     p.end()
     if not img.save(path, "BMP"):
         raise SystemExit(f"could not write {path}")
