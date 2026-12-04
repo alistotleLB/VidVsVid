@@ -78,7 +78,7 @@ difference in red. Tick **Only show differences** to hide the rows that match.
   Settings → General, then right-click videos and choose **Compare** (on Windows 11, under **Show more options**).
 - **Save your comparison** as a session and open it again later.
 
-The [user guide](docs/GUIDE.md) covers every control and keyboard shortcut. It is also in the app: ☰ menu → **User guide**.
+The [user guide](docs/GUIDE.md) covers every control and keyboard shortcut. It is also in the app: ☰ menu → Help → **User guide**.
 
 ## Requirements
 

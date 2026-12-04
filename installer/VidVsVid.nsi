@@ -139,6 +139,9 @@ FunctionEnd
 
 ; ---------------------------------------------------------------- install
 Section "VidVsVid"
+!ifdef PREVIEW                ; tools\installer_look.py: show the pages, change nothing on this computer
+  Sleep 2500
+!else
   SetOutPath "$INSTDIR"
   Call WaitForApp
   ${If} ${FileExists} "$INSTDIR\${MARKER}"        ; an earlier version is here: take its files away first,
@@ -165,6 +168,7 @@ Section "VidVsVid"
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" "$0"
+!endif
 SectionEnd
 
 Function .onInstSuccess

@@ -653,11 +653,16 @@ def test_24_menu_has_guide_shortcuts_and_exit(win, monkeypatch, W):
     monkeypatch.setattr(W.about.AboutDialog, "_guide", lambda self: calls.append("guide"))
     monkeypatch.setattr(W.about, "shortcuts", lambda parent, groups: calls.append(("keys", parent, groups)))
     win._fill_file_menu()
-    acts = win.file_menu.actions()
+    top = win.file_menu.actions()
+    top_names = [a.text() for a in top]
+    assert top_names[-1] == "Exit\tAlt+F4" and top_names[-2] == "Close all videos" and top[-3].isSeparator()
+    for gone in ("Take the tour", "User guide", "What's new", "About VidVsVid"):
+        assert gone not in top_names                    # the help items live under Help only
+    acts = next(a.menu() for a in top if a.menu() and a.text() == "Help").actions()
     names = [a.text() for a in acts]
+    assert [n for n in names if n] == ["Take the tour", "User guide", "Keyboard shortcuts…\tCtrl+/", "What's new",
+                                       "About VidVsVid"]
     k = names.index("Take the tour")
-    assert names[k + 1: k + 3] == ["User guide", "Keyboard shortcuts…\tCtrl+/"]
-    assert names[-1] == "Exit\tAlt+F4" and acts[-2].isSeparator()
     acts[k + 1].trigger()
     acts[k + 2].trigger()
     assert calls[0] == "guide" and calls[1][0] == "keys" and calls[1][1] is win

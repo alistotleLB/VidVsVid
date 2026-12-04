@@ -1,6 +1,6 @@
 # VidVsVid user guide
 
-Everything VidVsVid can do, and the keys that do it. New here? The short tour inside the app (☰ menu → Take the tour) shows the basics in a minute.
+Everything VidVsVid can do, and the keys that do it. New here? The short tour inside the app (☰ menu → Help → Take the tour) shows the basics in a minute.
 
 ## Opening videos
 * Open videos with the A / B / C chips, by clicking an empty pane, by dropping files on the window, or from the
@@ -14,8 +14,9 @@ Everything VidVsVid can do, and the keys that do it. New here? The short tour in
   the part that tells the versions apart (for example "BluRay" or "WEB-DL"); rest the mouse on it for the full name.
 
 ### The ☰ menu
-Besides opening files, recent lists and sessions, it has **User guide** (this page), **Keyboard shortcuts…**
-(Ctrl+/) and **Exit**.
+Besides opening files, recent lists and sessions, it has **Settings…**, **Close all videos** and **Exit**.
+**Help** holds the tour, the **User guide** (this page), **Keyboard shortcuts…** (Ctrl+/), **What's new** and
+**About VidVsVid**.
 
 ### Right-click "Compare" in Explorer
 Settings (Ctrl+,) → General → tick **Add “Compare” to the right-click menu of video files**. Then:
