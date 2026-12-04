@@ -25,6 +25,11 @@ def main(argv=None, on_ready=None):
     """on_ready(app, window) is called once the window is up: tests and tools use it to drive the real window."""
     launched = time.time()
     argv = list(sys.argv if argv is None else argv)
+    if "--unregister-shell" in argv[1:]:          # the uninstaller: take away the Explorer entry if it is ours
+        from . import winshell
+        if not util.test_quiet() and winshell.registered_command() == winshell.command_line():
+            winshell.unregister()
+        return 0
     paths = [a for a in argv[1:] if os.path.isfile(a)]
     quiet = util.test_quiet()
     # one window only: a second launch (e.g. "Compare" in Explorer) hands its files to the open window

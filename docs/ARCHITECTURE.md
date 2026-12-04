@@ -31,7 +31,7 @@ video data (`jobs.py`).
 | `session.py` | `.vcsession` files. `load()` is the one place that checks, repairs and fills in, every field (an unusable value is removed, so the window uses its default); versions only add fields. A session waits for its videos to load (`MainWindow._pending_session`); opening or closing another video ends the wait. Its reference is restored before its offsets (they are counted in the reference's frames). |
 | `about.py` | The app's own small windows: `MessageDialog` (every message), `AboutDialog`, `WhatsNewDialog`. `dialogs.py` is the one entry point the rest of the app calls. Their look ("End credits", from `docs/mockups/direction-c.png`) is defined once at the top of the file: colours, text sizes and `update_band` (the yellow band shown only when a newer version is ready). About opens with the logo as the artwork stacks it: the mark, the name (`logotype`: the artwork's own lettering, `assets/wordmark.png`, with a plain-text fallback) and the tagline (`util.APP_TAGLINE`). |
 | `tour.py` | First-run tour, drawn on top of the main window. Steps come from `MainWindow.tour_steps()`. |
-| `updates.py` | Version comparison, reading `CHANGELOG.md` for "What's new", the update check against GitHub's newest release, and `startup_plan()` (tour on a fresh install, What's new after an update). No window code. |
+| `updates.py` | Version comparison, reading `CHANGELOG.md` for "What's new", the update check against GitHub's newest release, the installed copy's download and start of the new installer, and `startup_plan()` (tour on a fresh install, What's new after an update). No window code. |
 | `quiet.py` | Quiet test mode: windows that cannot be seen or take focus. Source runs only. |
 | `single.py` | One window only: later launches hand their files to the open one. `winshell.py`: the Explorer "Compare" entry (current user, no admin). |
 | `util.py` | The version (`APP_VERSION`), where the app runs from, the data folder, logging, finding FFmpeg, number formatting. `PRO_TOOLS` (False for now, Ali 2026-12-02): "Measure this frame" with Shift-drag regions (`MainWindow.measure`, `MetricsView`) and "Analyze whole clip" (`analyze_clip`, `ClipQualityView`, the VMAF model setting) are kept for a later Pro version. Their widgets are still built, inside `frame_tools` and `clip_group`, which stay hidden; their keys (M, Ctrl+R), the Shift-drag region and the region saved in a session are switched off; the Reference choice moves into the Difference view. Set it to True to bring them all back. |
@@ -180,11 +180,30 @@ video data (`jobs.py`).
   (the folder was moved). A second copy never takes it over by merely starting.
 * **First start.** `updates.startup_plan`: no settings at all → tour; settings but an older (or no)
   `last_run_version` → What's new, once; otherwise nothing.
-* **Updates.** The app only reads GitHub's "latest release" for `updates.GITHUB_REPO`. The portable build does
-  not replace itself: About offers "See what's new" and "Download". With no repository set, checks are off.
+* **Updates.** The app only reads GitHub's "latest release" for `updates.GITHUB_REPO`. With no repository set,
+  checks are off. Two kinds of copy:
+  * **Installed** (`util.is_installed()`: the installer put `VidVsVid.installed` next to the exe). Settings
+    and the log live in `%LOCALAPPDATA%\VidVsVid`, never in the install folder. When a newer release has a
+    `VidVsVid-Setup.exe` asset, `UpdateChecker` downloads it in the background to `%TEMP%\VidVsVid-update`
+    (states `downloading` with `percent`, then `ready`), checking its size and GitHub's SHA-256 `digest`; a
+    whole file already there is reused. About's band and the status-bar chip then offer "Restart to update":
+    `UpdateChecker.install()` starts the installer detached with `/S /UPDATE` and fires `installStarted`, and
+    the window closes. The installer waits for the exe to be free (up to a minute), replaces the program
+    files, and opens the app again. A failed download falls back to the Download button (`download_failed`).
+  * **Portable** (the zip): never replaces itself; About offers "See what's new" and "Download".
+  `VC_UPDATE_INSTALL=1` (source only) makes a run from source behave as installed, for tests; a quiet run only
+  logs the installer command instead of starting it.
+* **Installer** (`installer\VidVsVid.nsi`, NSIS 3 Modern UI). Current user only (`RequestExecutionLevel user`,
+  `%LOCALAPPDATA%\Programs\VidVsVid`), so updating never asks for an administrator. Pages: Welcome, folder,
+  progress, Finish ("Open VidVsVid", desktop shortcut). Look: the About window's near-black (`MUI_BGCOLOR`)
+  with pictures drawn from the mark by `tools\make_installer_art.py`. Start menu shortcut and an entry in
+  Settings → Apps (HKCU). It removes only its own files (never the whole folder, which the user may have
+  chosen); the uninstaller first runs `VidVsVid.exe --unregister-shell` to take away the Explorer entry if it
+  points at this copy. Settings stay after uninstalling.
 
 ## Build
 
 `build_portable.ps1` runs PyInstaller (windowed, one folder), bundles `CHANGELOG.md` inside the app, then
 copies libmpv, FFmpeg, the user guide, `LICENSE`, `THIRD-PARTY-NOTICES.md` and `licenses\` next to the exe and
-zips the folder. It stops if a licence file is missing.
+zips the folder. It stops if a licence file is missing. Then, if NSIS is installed, it draws the installer
+pictures and makes `dist\VidVsVid-<version>-Setup.exe` from the same folder.

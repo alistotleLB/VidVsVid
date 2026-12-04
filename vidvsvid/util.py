@@ -9,7 +9,7 @@ import tempfile
 APP_NAME = "VidVsVid"
 APP_TAGLINE = "Video Quality Comparison"
 OLD_APP_NAME = "VideoCompare"  # the app's name up to 2.3: its settings are carried over once (make_settings)
-APP_VERSION = "2.3.2"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
+APP_VERSION = "2.4.0"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
 # Kept for a later Pro version, hidden for now (Ali, 2026-12-02): "Measure this frame" (with Shift-drag regions)
 # and "Analyze whole clip". Their code still works; True shows them again.
 PRO_TOOLS = False
@@ -50,9 +50,18 @@ def app_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+INSTALLED_MARKER = "VidVsVid.installed"     # the installer puts this file next to the exe; the zip has none
+
+
+def is_installed() -> bool:
+    """True for a copy put in place by VidVsVid-Setup.exe: it updates itself and keeps its settings in
+    %LOCALAPPDATA%\\VidVsVid. The portable (zip) copy keeps them in its own 'data' folder and never updates itself."""
+    return is_frozen() and os.path.isfile(os.path.join(app_dir(), INSTALLED_MARKER))
+
+
 def portable_dir():
     """The portable build keeps its settings and log in a 'data' folder next to the exe (if it can write there)."""
-    if not is_frozen():
+    if not is_frozen() or is_installed():
         return None
     d = os.path.join(app_dir(), "data")
     try:

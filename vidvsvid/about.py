@@ -22,6 +22,10 @@ CREATOR = "Ali Chehade Farhat"
 CREATED_BY = f"Created by {CREATOR}"
 PORTABLE_NOTE = "This portable version does not update itself."
 PORTABLE_HOW = ("Download the new version and unzip it over this folder. Your settings are kept.")
+RESTART = "Restart to update"
+INSTALL_NOTE = "Your settings are kept. VidVsVid opens again by itself."
+INSTALL_HOW = "VidVsVid closes, installs the new version and opens again."
+FAILED_NOTE = "It couldn't download by itself. Download it from GitHub and run it."
 
 # ---- the look of these windows, in one place
 GROUND = "#090B0F"       # window ground
@@ -193,8 +197,10 @@ class AppDialog(QDialog):
             buttons[-1].setFocus()
 
 
-def update_band(heading, on_new, on_get, note=PORTABLE_NOTE):
-    """The flat amber band that says a newer version is ready: heading, "See what's new", "Download", a note."""
+def update_band(heading, on_new, on_get, note=PORTABLE_NOTE, main="Download", tip=PORTABLE_HOW):
+    """The flat amber band that says a newer version is ready: heading, "See what's new", the main button
+    ("Download", or "Restart to update" once the installed copy has it), a note. band.main / band.note can be
+    changed later (About shows one band for both)."""
     band = QFrame()
     band.setObjectName("band")
     col = QVBoxLayout(band)
@@ -210,15 +216,24 @@ def update_band(heading, on_new, on_get, note=PORTABLE_NOTE):
         other = _button("See what's new", "bandOther", on_new)
         other.setFixedSize(144, 35)
         row.addWidget(other)
-    get = _button("Download", "bandMain", on_get)
-    get.setFixedSize(130, 35)
-    get.setToolTip(PORTABLE_HOW)
-    row.addWidget(get)
+    band.main = _button(main, "bandMain", on_get)
+    band.main.setFixedHeight(35)
+    band.main.setMinimumWidth(130)
+    band.main.setToolTip(tip)
+    row.addWidget(band.main)
     row.addStretch(1)
     col.addLayout(row)
     col.addSpacing(10)
-    col.addWidget(_label(note, "bandNote", align=Qt.AlignHCenter))
+    band.note = _label(note, "bandNote", align=Qt.AlignHCenter)
+    col.addWidget(band.note)
     return band
+
+
+def set_band_mode(band, ready, failed=False):
+    """"Restart to update" once the installed copy has downloaded the new version, otherwise "Download"."""
+    band.main.setText(RESTART if ready else "Download")
+    band.main.setToolTip(INSTALL_HOW if ready else PORTABLE_HOW)
+    band.note.setText(INSTALL_NOTE if ready else FAILED_NOTE if failed else PORTABLE_NOTE)
 
 
 # ------------------------------------------------------------------ messages
@@ -358,9 +373,10 @@ def shortcuts(parent, groups):
 # ------------------------------------------------------------------ what's new
 class WhatsNewDialog(AppDialog):
     """The items of one version. Used after an update, from About, and for a version that is ready to download
-    (then `download_url` puts the amber band with Download under the items)."""
+    (then `download_url` puts the amber band with Download under the items, or `on_install` the band with
+    "Restart to update")."""
 
-    def __init__(self, parent, version, items, download_url=""):
+    def __init__(self, parent, version, items, download_url="", on_install=None):
         super().__init__(parent, "What's new", 460, margins=(0, 24, 0, 20), spacing=0)
         side = 30
         head = QVBoxLayout()
@@ -390,7 +406,11 @@ class WhatsNewDialog(AppDialog):
                                Qt.AlignHCenter)
         self.col.addLayout(body)
         self.col.addSpacing(20)
-        if download_url:
+        if on_install is not None:
+            self.col.addWidget(update_band(f"Version {version} is ready to install", None,
+                                           lambda: (self.accept(), on_install()), INSTALL_NOTE, RESTART, INSTALL_HOW))
+            self.col.addSpacing(16)
+        elif download_url:
             self.col.addWidget(update_band(f"Version {version} is ready to download", None,
                                            lambda: (open_url(download_url), self.accept())))
             self.col.addSpacing(16)
@@ -474,10 +494,10 @@ class AboutDialog(AppDialog):
         self.check_btn.setFixedHeight(30)
         q.addWidget(self.check_btn, 0, Qt.AlignHCenter)
         self.portable = _label(PORTABLE_NOTE, "caption", align=Qt.AlignHCenter)
+        self.portable.setVisible(not updates.can_install())       # the installed copy updates itself
         q.addWidget(self.portable)
         col.addWidget(self.quiet)
-        self.band = update_band("", self._show_available,
-                                lambda: open_url(self.checker.state.get("url") or updates.releases_url()))
+        self.band = update_band("", self._show_available, self._get)
         col.addWidget(self.band)
         col.addSpacing(11)
 
@@ -511,19 +531,31 @@ class AboutDialog(AppDialog):
     # the update line always says where things stand: checking, up to date, ready to download, couldn't check
     def _on_state(self, state):
         s = state.get("status")
-        ready = s == "available"
+        ready = s in ("available", "ready")
         self.band.heading.setText(updates.status_text(state).rstrip("."))
+        set_band_mode(self.band, s == "ready", bool(state.get("download_failed")))
         self.status.setText(updates.status_text(state) or "Check whether a newer version is out.")
-        self.check_btn.setEnabled(s not in ("checking", "off"))
+        self.check_btn.setEnabled(s not in ("checking", "downloading", "off"))
         self.band.setVisible(ready)
         self.quiet.setVisible(not ready)
         if self.isVisible():
             self.fit()
 
+    def _get(self):
+        st = self.checker.state
+        if st.get("status") == "ready":
+            self.accept()
+            self.checker.install()
+        else:
+            open_url(st.get("url") or updates.releases_url())
+
     def _show_available(self):
         st = self.checker.state
+        on_install = None
+        if st.get("status") == "ready":
+            on_install = lambda: (self.accept(), self.checker.install())     # noqa: E731
         run(WhatsNewDialog(self, st.get("version", ""), st.get("items") or [],
-                           st.get("url") or updates.releases_url()))
+                           st.get("url") or updates.releases_url(), on_install))
 
     def _show_current(self):
         run(WhatsNewDialog(self, util.APP_VERSION, updates.whats_new(util.APP_VERSION)))

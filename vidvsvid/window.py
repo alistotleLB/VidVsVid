@@ -424,6 +424,8 @@ class MainWindow(QMainWindow):
         # the update check runs in the background on every start; About and the status bar show where it stands
         self.updater = updates.UpdateChecker(self)
         self.updater.changed.connect(self._on_update_state)
+        # the installer waits for this copy to close; closing waits until the open dialog has finished closing
+        self.updater.installStarted.connect(lambda: QTimer.singleShot(0, self.close))
         QTimer.singleShot(3000, self.updater.check)
         QTimer.singleShot(900, self._first_start)
         QTimer.singleShot(2500, self._check_graphics)
@@ -1587,10 +1589,12 @@ class MainWindow(QMainWindow):
         about.run(d)
 
     def _on_update_state(self, state):
-        ready = state.get("status") == "available"
+        s = state.get("status")
         self.update_chip.setText(f"Version {state.get('version', '')} is ready")
-        self.update_chip.setToolTip("A newer VidVsVid is ready to download. Click to see what's new.")
-        self.update_chip.setVisible(ready)
+        self.update_chip.setToolTip("A newer VidVsVid is ready to install. Click to restart and update."
+                                    if s == "ready" else
+                                    "A newer VidVsVid is ready to download. Click to see what's new.")
+        self.update_chip.setVisible(s in ("available", "ready"))
 
     def _first_start(self):
         """Once per start: the tour on a fresh install, What's new the first time a newer version runs."""

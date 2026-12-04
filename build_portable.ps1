@@ -133,8 +133,30 @@ $zip = Join-Path $dist "VidVsVid-$ver-portable.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 try { Compress-Archive -Path $out -DestinationPath $zip -CompressionLevel Optimal } catch { Write-Host 'Zip failed (folder is fine).' -ForegroundColor Yellow }
 
+Say 'Making the installer (VidVsVid-Setup: installs for this user, updates itself)'
+$setup = Join-Path $dist "VidVsVid-$ver-Setup.exe"
+if (Test-Path $setup) { Remove-Item -Force $setup }
+$nsis = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $nsis) { $c = Get-Command 'makensis.exe' -ErrorAction SilentlyContinue; if ($c) { $nsis = $c.Source } }
+if ($nsis) {
+    if (@(Get-ChildItem (Join-Path $out 'data') -Force).Count -gt 0) {
+        Write-Host 'The build''s data folder is not empty: someone''s settings would go into the installer.' -ForegroundColor Red
+        exit 1
+    }
+    & $vpy tools\make_installer_art.py build
+    if ($LASTEXITCODE -ne 0) { Write-Host 'Drawing the installer pictures failed.' -ForegroundColor Red; exit 1 }
+    $icon = (Resolve-Path 'build\VidVsVid.ico').Path
+    & $nsis /V2 "/DVERSION=$ver" "/DSRCDIR=$out" "/DOUTFILE=$setup" "/DART=$((Resolve-Path 'build').Path)" `
+        "/DICON=$icon" (Join-Path $PSScriptRoot 'installer\VidVsVid.nsi')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setup)) { Write-Host 'NSIS failed - see above.' -ForegroundColor Red; exit 1 }
+} else {
+    Write-Host 'NSIS not found, so no installer was made. Install it once with:  winget install NSIS.NSIS' -ForegroundColor Yellow
+}
+
 $size = [math]::Round(((Get-ChildItem $out -Recurse | Measure-Object Length -Sum).Sum / 1MB), 0)
 Write-Host "`nDone!  VidVsVid $ver portable app: $out  ($size MB)" -ForegroundColor Green
 Write-Host "Copy that folder anywhere (USB stick, another PC) and run VidVsVid.exe."
 Write-Host "Settings and the log are kept in its 'data' sub-folder."
 if (Test-Path $zip) { Write-Host "Zip for sharing: $zip" }
+if (Test-Path $setup) { Write-Host "Installer: $setup  (publish it as VidVsVid-Setup.exe: the app looks for that name)" }

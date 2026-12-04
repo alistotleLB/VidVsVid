@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Windows.zip"><img src="https://img.shields.io/badge/%E2%AC%87%20%20Download%20VidVsVid%20for%20Windows%20%E2%80%93%20free-2EA44F?style=for-the-badge" height="52" alt="Download VidVsVid for Windows"></a>
+  <a href="https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Setup.exe"><img src="https://img.shields.io/badge/%E2%AC%87%20%20Download%20VidVsVid%20for%20Windows%20%E2%80%93%20free-2EA44F?style=for-the-badge" height="52" alt="Download VidVsVid for Windows"></a>
 </p>
 
 <p align="center"><img src="docs/img/score-verdict.png" alt="VidVsVid with a master copy (A) and a streaming copy (B) of the same film side by side. A scores 98, B scores 73, and the verdict reads: A looks much better than B: it is sharper, with less banding."></p>
@@ -17,15 +17,19 @@
 
 ## Download and start
 
-1. Click the green **Download** button above. `VidVsVid-Windows.zip` downloads (about 270 MB).
-2. Open your **Downloads** folder, right-click `VidVsVid-Windows.zip` and choose **Extract All…**, then **Extract**.
-3. Open the **VidVsVid** folder and double-click **VidVsVid**.
-4. If Windows shows **Windows protected your PC**, check that you downloaded the file from this page, then click
-   **More info** → **Run anyway**. Windows shows this for apps that aren't signed by a big publisher. You only do
-   it once.
+1. Click the green **Download** button above. `VidVsVid-Setup.exe` downloads (about 190 MB).
+2. Open your **Downloads** folder and double-click **VidVsVid-Setup**.
+3. If Windows shows **Windows protected your PC**, check that you downloaded the file from this page, then click
+   **More info** → **Run anyway**. Windows shows this for apps that aren't signed by a big publisher.
+4. Click **Next**, then **Install**, then **Finish**. VidVsVid opens, and from then on it's in your Start menu.
 
-**It worked if** the VidVsVid window opens with a short tour. There is nothing to install: keep the folder anywhere
-(Desktop, Documents, a USB stick). To remove VidVsVid, delete the folder.
+**It worked if** the VidVsVid window opens with a short tour. You don't need administrator rights. To remove
+VidVsVid, go to **Settings → Apps → Installed apps**, find VidVsVid and choose **Uninstall**.
+
+**Prefer no installing?** Download
+[`VidVsVid-Windows.zip`](https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Windows.zip)
+instead, right-click it, choose **Extract All…**, and double-click **VidVsVid** in the folder. Keep the folder
+anywhere, even on a USB stick. This portable copy doesn't update itself.
 
 ## Your first comparison
 
@@ -85,10 +89,13 @@ The [user guide](docs/GUIDE.md) covers every control and keyboard shortcut. It i
 
 ## Updating
 
-VidVsVid checks for a new version when it starts and tells you when one is out. To update, download the new zip
-and extract it to the place that holds your current VidVsVid folder. When Windows asks, choose **Replace the files
-in the destination**. Your settings are kept. The app
-does not update itself.
+VidVsVid checks for a new version when it starts. If you installed it with `VidVsVid-Setup`, it downloads the
+new version by itself, and a **Version … is ready** button appears at the bottom of the window. Click it, then
+**Restart to update**. VidVsVid closes, updates and opens again in a few seconds. Your settings are kept.
+
+Using the portable zip? Download the new zip and extract it to the place that holds your VidVsVid folder.
+When Windows asks, choose **Replace the files in the destination**. Or switch to the installer once: your
+settings don't move over, but from then on updates are one click.
 
 ## Troubleshooting
 
@@ -102,7 +109,8 @@ Desktop and in some virtual machines.
 **Graphics card – fastest**.
 
 **Something else went wrong.** [Open an issue](https://github.com/alistotleLB/VidVsVid/issues) and say what you did.
-Attach `data\vidvsvid.log` from the VidVsVid folder if you can.
+Attach the log file if you can: `vidvsvid.log`, in `%LOCALAPPDATA%\VidVsVid` (paste that into the File Explorer
+address bar) for the installed app, or in the `data` folder of the portable one.
 
 ## Privacy
 
@@ -114,7 +122,7 @@ click a link such as **User guide** or **GitHub page**.
 - Windows only. There is no Mac or Linux version.
 - Heavy film grain can hide blocky patches, so a grainy version may score a little higher than it should.
 - Scores compare versions of the same video. They don't compare different videos with each other.
-- The app is not code-signed, so Windows shows a warning the first time (see step 4 above).
+- The app is not code-signed, so Windows shows a warning the first time (see step 3 above).
 
 ## Build from source
 

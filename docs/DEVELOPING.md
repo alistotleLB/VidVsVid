@@ -61,7 +61,11 @@ Double-click **Build-Portable.bat** (after Setup). In about a minute it makes:
 
 * `dist\VidVsVid\` – the app folder: `VidVsVid.exe`, `_internal\`, `lib\libmpv-2.dll`, `bin\ffmpeg.exe`
   and `ffprobe.exe`, the user guide, the licence files and an empty `data\` folder for settings and the log.
-* `dist\VidVsVid-<version>-portable.zip` – the same folder zipped, the file that goes on the Releases page.
+* `dist\VidVsVid-<version>-portable.zip` – the same folder zipped (the portable download).
+* `dist\VidVsVid-<version>-Setup.exe` – the installer, made from the same folder. It needs NSIS 3
+  (`winget install NSIS.NSIS`); without it the build says so and skips the installer. Test it quietly with
+  `VidVsVid-<version>-Setup.exe /S /D=<scratch folder>` (no window; `/D=` last and unquoted), then
+  `"<scratch folder>\Uninstall VidVsVid.exe" /S`. Leave out `/UPDATE`: that one opens the app afterwards.
 
 The build stops with an error if a licence file is missing: FFmpeg and mpv are under the GNU General Public
 License, so the download must always carry their licence texts (`licenses\`, `THIRD-PARTY-NOTICES.md`).
@@ -72,15 +76,19 @@ License, so the download must always carry their licence texts (`licenses\`, `TH
   it for the exe's file properties and the zip name; the app shows it in the About window.
 * `CHANGELOG.md` is the one source for the app's "What's new" window. Its newest entry must be the app's
   version (a test checks this). At most five named items per version.
-* A release is a git tag `vX.Y.Z` plus a GitHub release with the portable zip attached **as
-  `VidVsVid-Windows.zip`** (always this name: the README's download button links to
-  `releases/latest/download/VidVsVid-Windows.zip`). The app's update check reads the newest GitHub release, so
-  the release notes should repeat that version's changelog items. Release note drafts live in `docs/releases/<version>.md`.
+* A release is a git tag `vX.Y.Z` plus a GitHub release with two files, always with these names:
+  **`VidVsVid-Setup.exe`** (the installer; the README's download button links to
+  `releases/latest/download/VidVsVid-Setup.exe`, and installed copies update themselves only from an asset of
+  exactly this name) and **`VidVsVid-Windows.zip`** (the portable folder). The app's update check reads the
+  newest GitHub release, so the release notes should repeat that version's changelog items. Release note drafts
+  live in `docs/releases/<version>.md`.
 
 ## Where things are kept on a user's PC
 
-* Settings and the log: the `data\` folder next to `VidVsVid.exe`. If that folder cannot be written
-  (for example under Program Files), `%LOCALAPPDATA%\VidVsVid` is used instead.
+* Installed copy: the program in `%LOCALAPPDATA%\Programs\VidVsVid`, settings and the log in
+  `%LOCALAPPDATA%\VidVsVid` (kept when uninstalling), downloaded updates in `%TEMP%\VidVsVid-update`.
+* Portable copy: settings and the log in the `data\` folder next to `VidVsVid.exe`. If that folder cannot be
+  written (for example under Program Files), `%LOCALAPPDATA%\VidVsVid` is used instead.
 * The right-click "Compare" entry: the current user's registry only
   (`HKCU\Software\Classes\SystemFileAssociations\<extension>\shell\VidVsVid`). No admin rights.
 * From a command prompt: `.venv\Scripts\python.exe -m vidvsvid.winshell install` (or `uninstall`).
