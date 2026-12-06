@@ -4,6 +4,11 @@ What changed in each version of VidVsVid (called VideoCompare up to 2.3), newest
 file for its "What's new" window, so every version keeps the same shape: a `## version - date` line, then at
 most five short `- **Name**: what it does for you` items. Smaller changes are covered by the last line.
 
+## 2.4.1 - 2026-12-06
+- **Help in one place**: the tour, user guide, shortcuts, What's new and About now sit together under Help in the menu.
+- **Easier-to-read installer**: the installer is dark on every page, with clearer wording and tick boxes.
+- General performance and stability improvements.
+
 ## 2.4.0 - 2026-12-04
 - **An installer**: VidVsVid-Setup puts VidVsVid in your Start menu, with no administrator rights needed.
 - **Updates itself**: the installed app downloads a new version by itself. Click Restart to update when it's ready.

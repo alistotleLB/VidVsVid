@@ -9,7 +9,7 @@ import tempfile
 APP_NAME = "VidVsVid"
 APP_TAGLINE = "Video Quality Comparison"
 OLD_APP_NAME = "VideoCompare"  # the app's name up to 2.3: its settings are carried over once (make_settings)
-APP_VERSION = "2.4.0"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
+APP_VERSION = "2.4.1"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
 # Kept for a later Pro version, hidden for now (Ali, 2026-12-02): "Measure this frame" (with Shift-drag regions)
 # and "Analyze whole clip". Their code still works; True shows them again.
 PRO_TOOLS = False
