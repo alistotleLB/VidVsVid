@@ -35,7 +35,7 @@ PATH. Whole-clip VMAF needs a build that includes libvmaf, such as the "full" bu
   (1920x1080 / 960x540, 25 fps).
 * Two tests are expected failures (`xfail`): heavy grain can still hide blocking from the quality score.
 
-### Testing without interrupting anyone (quiet mode)
+### Screenshots of the real window (`tools\look.py`)
 
 `tools\look.py` runs the real window from source and saves screenshots, but the window is see-through, cannot
 take focus, ignores the mouse and has no taskbar button:
