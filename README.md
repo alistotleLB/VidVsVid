@@ -12,7 +12,7 @@
   <a href="https://github.com/alistotleLB/VidVsVid/releases/latest/download/VidVsVid-Setup.exe"><img src="https://img.shields.io/badge/%E2%AC%87%20%20Download%20VidVsVid%20for%20Windows%20%E2%80%93%20free-2EA44F?style=for-the-badge" height="52" alt="Download VidVsVid for Windows"></a>
 </p>
 
-<p align="center"><img src="docs/img/score-verdict.png" alt="VidVsVid with a master copy (A) and a streaming copy (B) of the same film side by side. A scores 98, B scores 73, and the verdict reads: A looks much better than B: it is sharper, with less banding."></p>
+<p align="center"><img src="docs/img/score-verdict.png" alt="VidVsVid with a master copy (A) and a streaming copy (B) of the same film side by side. A scores 100, B scores 89, and the verdict reads: A looks clearly better than B: it is sharper. A is grainier."></p>
 <p align="center"><sub>A master copy and a streaming copy of the same scene. The score panel on the right says which looks better, and why.</sub></p>
 
 ## Download and start
@@ -50,7 +50,7 @@ Open a master and its web export, or two downloads of the same film, and click *
 same 24 moments in each one and rates sharpness, blocky patches, colour bands and halos around edges. You don't need
 the original. It even works on downloads that haven't finished, as long as the versions share enough footage.
 
-<p align="center"><img src="docs/img/score-three-versions.png" alt="Three versions of a scene side by side, scored 98, 62 and 73, with the best one ticked." width="800"></p>
+<p align="center"><img src="docs/img/score-three-versions.png" alt="Three versions of a scene side by side, scored 100, 79 and 88, with the best one ticked." width="800"></p>
 
 ### Look at the same detail in every version
 
