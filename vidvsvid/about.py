@@ -14,7 +14,7 @@ from html import escape
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontMetricsF, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+                               QScrollArea, QSpacerItem, QVBoxLayout, QWidget)
 
 from . import theme, updates, util
 
@@ -26,6 +26,8 @@ RESTART = "Restart to update"
 INSTALL_NOTE = "Your settings are kept. VidVsVid opens again by itself."
 INSTALL_HOW = "VidVsVid closes, installs the new version and opens again."
 FAILED_NOTE = "It couldn't download by itself. Download it from GitHub and run it."
+MANUAL_NOTE = "Download it from GitHub and run it. Your settings are kept."     # installed, nothing to check it by
+MANUAL_HOW = "Opens the download page. Run VidVsVid-Setup.exe from there: it updates this copy."
 
 # ---- the look of these windows, in one place
 GROUND = "#090B0F"       # window ground
@@ -46,6 +48,7 @@ QDialog {{ background: {GROUND}; }}
 QLabel {{ font-size: 14px; color: {BRIGHT}; }}
 QLabel#heading {{ font-size: 15px; font-weight: 600; }}
 QLabel#title {{ font-size: 20px; font-weight: 700; }}
+QLabel#versionHead {{ font-size: 16px; font-weight: 700; }}
 QLabel#tagline {{ font-size: 15px; color: {LOGO_TAGLINE}; }}
 QLabel#role {{ font-size: 16px; color: {SOFT}; }}
 QLabel#name {{ font-size: 16px; }}
@@ -197,10 +200,9 @@ class AppDialog(QDialog):
             buttons[-1].setFocus()
 
 
-def update_band(heading, on_new, on_get, note=PORTABLE_NOTE, main="Download", tip=PORTABLE_HOW):
-    """The flat amber band that says a newer version is ready: heading, "See what's new", the main button
-    ("Download", or "Restart to update" once the installed copy has it), a note. band.main / band.note can be
-    changed later (About shows one band for both)."""
+def update_band(heading, on_new, on_get):
+    """The flat amber band that says a newer version is ready: heading, "See what's new", the main button and a
+    note. set_band_mode gives the last two their words."""
     band = QFrame()
     band.setObjectName("band")
     col = QVBoxLayout(band)
@@ -216,24 +218,27 @@ def update_band(heading, on_new, on_get, note=PORTABLE_NOTE, main="Download", ti
         other = _button("See what's new", "bandOther", on_new)
         other.setFixedSize(144, 35)
         row.addWidget(other)
-    band.main = _button(main, "bandMain", on_get)
+    band.main = _button("", "bandMain", on_get)
     band.main.setFixedHeight(35)
     band.main.setMinimumWidth(130)
-    band.main.setToolTip(tip)
     row.addWidget(band.main)
     row.addStretch(1)
     col.addLayout(row)
     col.addSpacing(10)
-    band.note = _label(note, "bandNote", align=Qt.AlignHCenter)
+    band.note = _label("", "bandNote", align=Qt.AlignHCenter)
     col.addWidget(band.note)
+    set_band_mode(band, False)
     return band
 
 
 def set_band_mode(band, ready, failed=False):
-    """"Restart to update" once the installed copy has downloaded the new version, otherwise "Download"."""
+    """"Restart to update" once the installed copy has downloaded the new version, otherwise "Download" (the
+    portable copy, or an installer that couldn't be fetched or checked)."""
+    installed = updates.can_install()
     band.main.setText(RESTART if ready else "Download")
-    band.main.setToolTip(INSTALL_HOW if ready else PORTABLE_HOW)
-    band.note.setText(INSTALL_NOTE if ready else FAILED_NOTE if failed else PORTABLE_NOTE)
+    band.main.setToolTip(INSTALL_HOW if ready else MANUAL_HOW if installed else PORTABLE_HOW)
+    band.note.setText(INSTALL_NOTE if ready else FAILED_NOTE if failed else
+                      MANUAL_NOTE if installed else PORTABLE_NOTE)
 
 
 # ------------------------------------------------------------------ messages
@@ -371,26 +376,57 @@ def shortcuts(parent, groups):
 
 
 # ------------------------------------------------------------------ what's new
-class WhatsNewDialog(AppDialog):
-    """The items of one version. Used after an update, from About, and for a version that is ready to download
-    (then `download_url` puts the amber band with Download under the items, or `on_install` the band with
-    "Restart to update")."""
+SCROLL_QSS = """
+QScrollArea, QWidget#scrollBody { background: transparent; border: none; }
+QScrollBar:vertical { background: transparent; width: 14px; margin: 0; }
+QScrollBar::handle:vertical { background: #4A5568; border-radius: 4px; min-height: 36px; margin: 4px 6px 4px 0; }
+QScrollBar::handle:vertical:hover { background: #56627A; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
+"""
 
-    def __init__(self, parent, version, items, download_url="", on_install=None):
+
+NO_NOTES = "The notes for this version are on its GitHub page."
+
+
+class WhatsNewDialog(AppDialog):
+    """What changed in every version since the user's, newest first, under a heading per version. `changes` is what
+    updates.changes_since returns (a plain item list counts as `version` alone). Used after an update, from About,
+    and for a version that is ready: `download_url` puts the amber band with Download under the list, `on_install`
+    the band with "Restart to update". The list scrolls when the window would outgrow the app's own."""
+    MAX_HEIGHT = 640
+    MIN_HEIGHT = 400
+
+    def __init__(self, parent, version, changes, download_url="", on_install=None, failed=False):
         super().__init__(parent, "What's new", 460, margins=(0, 24, 0, 20), spacing=0)
+        self.setStyleSheet(DIALOG_QSS + SCROLL_QSS)
         side = 30
+        changes = updates.as_changes(version, changes)
+        many = len(changes) > 1
+        if not many and changes and not changes[0]["items"] and not changes[0].get("general"):
+            changes = []                              # nothing to say about the only one
         head = QVBoxLayout()
         head.setContentsMargins(side, 0, side, 0)
         head.setSpacing(4)
         head.addWidget(_label("What's new", "title", wrap=False, align=Qt.AlignHCenter))
-        head.addWidget(_label(f"Version {version}", "soft", align=Qt.AlignHCenter))
+        head.addWidget(_label(f"Versions {changes[-1]['version']} to {version}" if many else f"Version {version}",
+                              "soft", align=Qt.AlignHCenter))
         self.col.addLayout(head)
         self.col.addSpacing(18)
-        body = QVBoxLayout()
+        self.top_rule, self.bottom_rule = self._rule(), self._rule()       # where the list is cut while it scrolls
+        self.body = QWidget()
+        self.body.setObjectName("scrollBody")
+        body = QVBoxLayout(self.body)
         body.setContentsMargins(side, 0, side, 0)
         body.setSpacing(12)
-        if items:
-            for name, text in items:
+        for k, c in enumerate(changes):
+            if many:
+                h = _label(f"Version {c['version']}", "versionHead")
+                h.setContentsMargins(0, 18 if k else 0, 0, 0)
+                body.addWidget(h)
+                if not c["items"]:
+                    body.addWidget(_label("Smaller fixes only." if c.get("general") else NO_NOTES, "soft"))
+            for name, text in c["items"]:
                 text = text[:1].upper() + text[1:]
                 if name:                              # name and sentence as one block, so the gaps stay even
                     lab = _label(f"<b>{escape(name)}</b><br><span style='color:{SOFT}'>{escape(text)}</span>")
@@ -398,21 +434,32 @@ class WhatsNewDialog(AppDialog):
                 else:
                     lab = _label(text, "soft")
                 body.addWidget(lab)
-        else:
-            body.addWidget(_label("The notes for this version are on its GitHub page.", "soft", align=Qt.AlignHCenter))
+        if updates.has_general(changes):              # once, after everything else
+            last = _label(updates.GENERAL_LINE, "soft")
+            last.setContentsMargins(0, 14 if many else 0, 0, 0)
+            body.addWidget(last)
+        if not changes:
+            body.addWidget(_label(NO_NOTES, "soft", align=Qt.AlignHCenter))
             notes_url = download_url or updates.releases_url()
             if notes_url:                             # no items to show: a link to GitHub instead
                 body.addWidget(_button("Open the notes on GitHub", "link", lambda: open_url(notes_url)), 0,
                                Qt.AlignHCenter)
-        self.col.addLayout(body)
-        self.col.addSpacing(20)
-        if on_install is not None:
-            self.col.addWidget(update_band(f"Version {version} is ready to install", None,
-                                           lambda: (self.accept(), on_install()), INSTALL_NOTE, RESTART, INSTALL_HOW))
-            self.col.addSpacing(16)
-        elif download_url:
-            self.col.addWidget(update_band(f"Version {version} is ready to download", None,
-                                           lambda: (open_url(download_url), self.accept())))
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(self.body)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for w in (self.top_rule, self.scroll, self.bottom_rule):
+            self.col.addWidget(w)
+        self.under_list = QSpacerItem(0, 20)
+        self.col.addItem(self.under_list)
+        self.band = None
+        if on_install is not None or download_url:
+            ready = on_install is not None
+            self.band = update_band(f"Version {version} is ready to {'install' if ready else 'download'}", None,
+                                    lambda: (self.accept(), on_install() if ready else open_url(download_url)))
+            set_band_mode(self.band, ready, failed)
+            self.col.addWidget(self.band)
             self.col.addSpacing(16)
         foot = QHBoxLayout()
         foot.setContentsMargins(side, 0, side, 0)
@@ -428,6 +475,45 @@ class WhatsNewDialog(AppDialog):
         self.col.addLayout(foot)
         close.setDefault(True)
         close.setFocus()
+
+    @staticmethod
+    def _rule():
+        r = QFrame()
+        r.setObjectName("rule")
+        r.setFixedHeight(1)
+        return r
+
+    def _room(self):
+        """The tallest this window may be: inside the app's main window, with its title bar."""
+        top = self.parentWidget()
+        while top is not None and top.parentWidget() is not None:
+            top = top.parentWidget()
+        return self.MAX_HEIGHT if top is None else max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, top.height() - 44))
+
+    def fit(self):
+        """As tall as the list needs; when that is more than the room there is, the list scrolls."""
+        self._set_scrolling(False)
+        need = self.body.layout().heightForWidth(self.width())
+        self.scroll.setFixedHeight(need)
+        self.col.activate()
+        total, room = self.col.heightForWidth(self.width()), self._room()
+        if total > room:
+            self._set_scrolling(True)
+            self.scroll.setFixedHeight(120)
+            self.col.activate()
+            self.scroll.setFixedHeight(max(120, 120 + room - self.col.heightForWidth(self.width())))
+            self.col.activate()
+            total = self.col.heightForWidth(self.width())
+        self.setFixedHeight(total)
+
+    def _set_scrolling(self, on):
+        """Lines where the list is cut (the amber band is a line of its own), and air between them and the words."""
+        self.top_rule.setVisible(on)
+        self.bottom_rule.setVisible(on and self.band is None)
+        self.under_list.changeSize(0, 20 if not on else 0 if self.band else 16)
+        m = self.body.layout().contentsMargins()
+        self.body.layout().setContentsMargins(m.left(), 14 if on else 0, m.right(), 16 if on else 0)
+        self.col.invalidate()
 
 
 # ------------------------------------------------------------------ about
@@ -554,11 +640,12 @@ class AboutDialog(AppDialog):
         on_install = None
         if st.get("status") == "ready":
             on_install = lambda: (self.accept(), self.checker.install())     # noqa: E731
-        run(WhatsNewDialog(self, st.get("version", ""), st.get("items") or [],
-                           st.get("url") or updates.releases_url(), on_install))
+        run(WhatsNewDialog(self, st.get("version", ""), st.get("changes") or st.get("items") or [],
+                           st.get("url") or updates.releases_url(), on_install, bool(st.get("download_failed"))))
 
     def _show_current(self):
-        run(WhatsNewDialog(self, util.APP_VERSION, updates.whats_new(util.APP_VERSION)))
+        since = getattr(self.checker, "updated_from", "")
+        run(WhatsNewDialog(self, util.APP_VERSION, updates.changes_since(since, util.APP_VERSION)))
 
     def _tour(self):
         self.accept()

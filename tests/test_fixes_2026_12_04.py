@@ -19,7 +19,7 @@ from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from test_audit_window import W, clean, fake_loaded, ini, qapp, running_job, win  # noqa: E402,F401
 from test_devibify_widgets import OUTLINE_ONLY, _corner, card_rect, near, pixels, score_result  # noqa: E402
 
-from vidvsvid import jobs, session, theme, util, widgets  # noqa: E402
+from vidvsvid import jobs, scoring, session, theme, util, widgets  # noqa: E402
 
 
 def _settle(until, secs=5.0):
@@ -161,10 +161,10 @@ def test_a_near_tie_shows_no_winner_on_the_cards(qapp):
 
 def test_hdr_next_to_sdr_is_noted_under_the_score(W):
     names = {0: "A", 1: "B", 2: "C"}
-    assert W.hdr_mix_note({0: {"hdr": False}, 1: {"hdr": False}}, names) == []
-    assert W.hdr_mix_note({0: {"hdr": True}, 1: {"hdr": True}}, names) == []
-    note = W.hdr_mix_note({0: {"hdr": True}, 1: {"hdr": False}, 2: {"hdr": False}}, names)
-    assert note == ["A is HDR and B and C are not, so the score can make HDR look softer than it is"]
+    assert scoring.hdr_mix_note({0: {"hdr": False}, 1: {"hdr": False}}, names) == []
+    assert scoring.hdr_mix_note({0: {"hdr": True}, 1: {"hdr": True}}, names) == []
+    note = scoring.hdr_mix_note({0: {"hdr": True}, 1: {"hdr": False}, 2: {"hdr": False}}, names)
+    assert note == ["A is HDR and B and C are not, so the score can't compare them fairly"]
 
 
 def test_dolby_vision_profile_5_counts_as_hdr(qapp):

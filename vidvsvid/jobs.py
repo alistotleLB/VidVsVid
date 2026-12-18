@@ -4,17 +4,20 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+from array import array
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
-from .util import no_window_flags
+from .metadata import parse_pix_fmt
+from .util import find_ffprobe, no_window_flags
 
 log = logging.getLogger(__name__)
 
@@ -249,19 +252,132 @@ def run_decode(job, args, ffmpeg, timeout=None, low_priority=False, gpu=False):
     return rc, out, err
 
 
+# ------------------------------------------------------------------ which video track
+# Everything that reads a file takes stream=: FFmpeg's index of the video track mpv is playing (Slot.video_index).
+# None = the file's main video track, never its cover art ("V" is FFmpeg's word for video that isn't a picture).
+def stream_map(stream):
+    """Output options that make ffmpeg decode the chosen track (none: ffmpeg picks, cover art last)."""
+    return [] if stream is None else ["-map", f"0:{int(stream)}"]
+
+
+def stream_select(stream):
+    """The track for ffprobe's -select_streams, or (after "0:") for a filter graph's input."""
+    return "V:0" if stream is None else str(int(stream))
+
+
+# ------------------------------------------------------------------ output read while the program runs
+STALL_SECONDS = 120.0         # a comparison that gets no further for this long is stopped
+
+
+class Stalled(RuntimeError):
+    pass
+
+
+def _drain(pipe, limit=20000):
+    """Read a pipe to its end on a thread (a full pipe would block the program), keeping only the last part.
+    Returns a function that gives the text once the pipe has closed."""
+    kept = [b""]
+
+    def read():
+        for block in iter(lambda: pipe.read1(65536), b""):
+            kept[0] = (kept[0] + block)[-limit:]
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+
+    def text():
+        t.join(5)
+        return kept[0].decode("utf-8", "replace")
+    return text
+
+
+def _lines(job, p, idle=None):
+    """The lines p writes, one by one, with job.check() in between; only a little is held at a time. Raises
+    Stalled when nothing at all arrives for `idle` seconds."""
+    q, stop = queue.Queue(maxsize=16), threading.Event()
+
+    def hand_over(block):
+        while not stop.is_set():
+            try:
+                return q.put(block, timeout=0.2)
+            except queue.Full:
+                pass
+
+    def read():
+        for block in iter(lambda: p.stdout.read1(65536), b""):
+            hand_over(block)
+            if stop.is_set():
+                return
+        hand_over(b"")
+    threading.Thread(target=read, daemon=True).start()
+    rest, last = b"", time.monotonic()
+    try:
+        while True:
+            job.check()
+            try:
+                block = q.get(timeout=0.25)
+            except queue.Empty:
+                if idle and time.monotonic() - last > idle:
+                    raise Stalled(TIMEOUT_TEXT) from None
+                continue
+            last = time.monotonic()
+            if not block:
+                break
+            *whole, rest = (rest + block).split(b"\n")
+            for line in whole:
+                yield line.decode("utf-8", "replace").strip()
+        if rest.strip():
+            yield rest.decode("utf-8", "replace").strip()
+    finally:
+        stop.set()
+
+
+def _end(job, p):
+    """Make sure p is gone and no longer listed in its job."""
+    try:
+        if p.poll() is None:
+            p.kill()
+            p.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        log.debug("could not stop a helper program", exc_info=True)
+    with job._lock:
+        if p in job.procs:
+            job.procs.remove(p)
+
+
 # ------------------------------------------------------------------ packets (bit rate / key frames)
-def packets(job, ffprobe, path):
-    """Per-packet presentation time, size (bytes) and key-frame flag of the first video stream."""
+def packets(job, ffprobe, path, stream=None):
+    """Per-packet presentation time, size (bytes) and key-frame flag of the video track. Read as ffprobe writes
+    it: a long film has hundreds of thousands of packets."""
     job.report(0.0, "reading packet sizes")
-    rc, out, err = job.run([ffprobe, "-v", "error", "-select_streams", "v:0",
-                            "-show_entries", "packet=pts_time,dts_time,size,flags:format=start_time",
-                            "-of", "compact=p=0", path], timeout=3600, low_priority=True)
-    if rc != 0:
-        raise RuntimeError(err.decode("utf-8", "replace")[:300])
-    ts, sizes, keys = [], [], []
+    p = job.popen([ffprobe, "-v", "error", "-select_streams", stream_select(stream),
+                   "-show_entries", "packet=pts_time,dts_time,size,flags:format=start_time",
+                   "-of", "compact=p=0", path], low_priority=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    err = _drain(p.stderr)
+    try:
+        ts, sizes, keys, start = _packet_lines(_lines(job, p, idle=600))
+        p.wait(timeout=30)
+        job.check()
+        if p.returncode != 0:
+            raise RuntimeError(err()[:300])
+    finally:
+        _end(job, p)
+    if not ts:
+        return None
+    t = np.array(ts, dtype=np.float64)
+    order = np.argsort(t, kind="stable")
+    # times on mpv's clock: it counts from the file's start time (which can be earlier than the first video
+    # packet, e.g. when the audio starts first)
+    base = start if start is not None and start <= t.min() + 1e-3 else t.min()
+    t = t[order] - base
+    return {"t": t, "size": np.array(sizes, dtype=np.int64)[order],
+            "key": np.frombuffer(bytes(keys), dtype=np.uint8).astype(bool)[order]}
+
+
+def _packet_lines(lines):
+    ts, sizes, keys = array("d"), array("q"), bytearray()
     start = None
-    for line in out.decode("utf-8", "replace").splitlines():
-        d = dict(kv.split("=", 1) for kv in line.strip().split("|") if "=" in kv)
+    for line in lines:
+        d = dict(kv.split("=", 1) for kv in line.split("|") if "=" in kv)
         if "start_time" in d and "size" not in d:
             try:
                 start = float(d["start_time"])
@@ -272,20 +388,13 @@ def packets(job, ffprobe, path):
         if t in (None, "N/A"):
             t = d.get("dts_time")
         try:
-            ts.append(float(t))
-            sizes.append(int(d.get("size", 0)))
-            keys.append("K" in d.get("flags", ""))
+            at, size = float(t), int(d.get("size", 0))
         except (TypeError, ValueError):
             continue
-    if not ts:
-        return None
-    t = np.asarray(ts)
-    order = np.argsort(t, kind="stable")
-    # times on mpv's clock: it counts from the file's start time (which can be earlier than the first video
-    # packet, e.g. when the audio starts first)
-    base = start if start is not None and start <= t.min() + 1e-3 else t.min()
-    t = t[order] - base
-    return {"t": t, "size": np.asarray(sizes)[order], "key": np.asarray(keys)[order]}
+        ts.append(at)
+        sizes.append(size)
+        keys.append("K" in d.get("flags", ""))
+    return ts, sizes, keys, start
 
 
 # ------------------------------------------------------------------ black bars
@@ -300,7 +409,7 @@ def _pgm(data):
     return np.frombuffer(data, dtype=np.uint8, count=w * h, offset=m.end()).reshape(h, w)
 
 
-def clip_bars(job, ffmpeg, path, rounds, thresh, exact=False, enough=8):
+def clip_bars(job, ffmpeg, path, rounds, thresh, exact=False, enough=8, stream=None):
     """Measure the black bars of a whole video. `rounds` is a list of lists of times (seconds into the file);
     one frame near each time is read and judged on its own, then the frames are combined
     (analysis.combine_bars). A further round is only read when the ones before gave fewer than `enough` bright
@@ -317,8 +426,8 @@ def clip_bars(job, ffmpeg, path, rounds, thresh, exact=False, enough=8):
 
     def frame(t, at_time, timeout):
         args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error", *([] if at_time else ["-noaccurate_seek"]),
-                "-ss", f"{t:.3f}", "-i", path, "-frames:v", "1", "-an", "-sn", "-vf", "format=gray",
-                "-f", "image2pipe", "-c:v", "pgm", "-"]
+                "-ss", f"{t:.3f}", "-i", path, *stream_map(stream), "-frames:v", "1", "-an", "-sn",
+                "-vf", "format=gray", "-f", "image2pipe", "-c:v", "pgm", "-"]
         rc, out, _err = job.run(args, timeout=timeout, low_priority=True)
         y = _pgm(out) if rc == 0 else None
         if y is None:
@@ -351,18 +460,33 @@ def clip_bars(job, ffmpeg, path, rounds, thresh, exact=False, enough=8):
     return {"bars": bars, "size": size, "used": used, "tried": tried}
 
 
+# ------------------------------------------------------------------ reading from one moment on
+LATE_SEEK = (".ts", ".m2ts", ".mts", ".m2t", ".mpg", ".mpeg", ".vob", ".mod", ".tod")
+LATE_SEEK_BACK = 12.0     # seconds; longer than the distance between key frames in practice (x264's own limit: 10)
+
+
+def _read_from(path, t):
+    """(seconds to seek to, filters to put first, seconds read on top) to read a file from time t on. Files without
+    an index (TV recordings, camcorders) only open at the key frame after the place asked for, up to seconds late:
+    those are opened well before it, and what comes before t is dropped."""
+    if not str(path or "").lower().endswith(LATE_SEEK) or t <= 0:
+        return max(0.0, t), [], 0.0
+    lead = min(LATE_SEEK_BACK, t)
+    return t - lead, [f"trim=start={lead:.4f}", f"setpts=PTS-{lead:.4f}/TB"], lead
+
+
 # ------------------------------------------------------------------ alignment fingerprints
-def thumbnails(job, ffmpeg, path, start, dur, fps, crop=None, w=32, h=18, gpu=False):
+def thumbnails(job, ffmpeg, path, start, dur, fps, crop=None, w=32, h=18, gpu=False, stream=None):
     """Tiny greyscale frames (N, h, w) float32 at a fixed rate – a fingerprint for finding time offsets."""
-    vf = []
+    start, vf, more = _read_from(path, start)
     if crop:
         vf.append("crop={2}:{3}:{0}:{1}:exact=1".format(*crop))
     vf += [f"fps={fps:.6f}", f"scale={w}:{h}:flags=area", "format=gray"]
     args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error"]
     if start > 0:
         args += ["-ss", f"{start:.3f}"]
-    args += ["-t", f"{dur:.3f}", "-i", path, "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-pix_fmt", "gray",
-             "-"]
+    args += ["-t", f"{dur + more:.3f}", "-i", path, *stream_map(stream), "-an", "-sn", "-vf", ",".join(vf),
+             "-f", "rawvideo", "-pix_fmt", "gray", "-"]
     rc, out, err = run_decode(job, args, ffmpeg, timeout=900, gpu=gpu)
     if rc != 0:
         raise RuntimeError(err.decode("utf-8", "replace")[:300])
@@ -370,20 +494,19 @@ def thumbnails(job, ffmpeg, path, start, dur, fps, crop=None, w=32, h=18, gpu=Fa
     return np.frombuffer(out[:n * w * h], dtype=np.uint8).reshape(n, h, w).astype(np.float32)
 
 
-def gray_frame(job, ffmpeg, path, t, fps, crop=None, size=None, gpu=False):
+def gray_frame(job, ffmpeg, path, t, fps, crop=None, size=None, gpu=False, stream=None):
     """Decode exactly the frame mpv shows at time t (the last frame starting at or before t) as float32 luma.
     crop is in coded pixels, size = (w, h) to scale the picture area to."""
     fps = fps or 25.0
     n = math.floor(t * fps + 1e-6)
-    seek = max(0.0, (n - 0.25) / fps)
-    vf = []
+    seek, vf, _more = _read_from(path, (n - 0.25) / fps)
     if crop:
         vf.append("crop={2}:{3}:{0}:{1}:exact=1".format(*crop))
     if size:
         vf.append(f"scale={int(size[0])}:{int(size[1])}:flags=bicubic")
     vf.append("format=gray16le")
-    args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error", "-ss", f"{seek:.4f}", "-i", path, "-frames:v", "1",
-            "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-"]
+    args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error", "-ss", f"{seek:.4f}", "-i", path,
+            *stream_map(stream), "-frames:v", "1", "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-"]
     rc, out, err = run_decode(job, args, ffmpeg, timeout=180, gpu=gpu)
     if rc != 0 or not out:
         raise RuntimeError(err.decode("utf-8", "replace")[:300] or "no frame decoded")
@@ -411,12 +534,15 @@ def hlg_to_nits(rgb, peak=1000.0):
     return peak * np.power(np.maximum(ys, 1e-12), gamma - 1)[..., None] * lin
 
 
-def grab_hdr_frame(job, ffmpeg, path, t, fps, transfer, matrix="bt2020", gpu=False):
-    """Decode the frame shown at time t: raw planar 16-bit RGB at the coded size (see decode_hdr_planes)."""
-    seek = max(0.0, t - 0.25 / (fps or 25.0))
-    vf = f"scale=in_range=tv:out_range=pc:in_color_matrix={matrix},format=gbrp16le"
+def grab_hdr_frame(job, ffmpeg, path, t, fps, transfer, matrix="bt2020", gpu=False, full_range=False, stream=None):
+    """Decode the frame shown at time t: raw planar 16-bit RGB at the coded size (see decode_hdr_planes).
+    full_range: the file stores levels 0-100 % instead of video levels (VideoInfo.full_range)."""
+    seek, first, _more = _read_from(path, t - 0.25 / (fps or 25.0))
+    vf = ",".join([*first, f"scale=in_range={'pc' if full_range else 'tv'}:out_range=pc:in_color_matrix={matrix}",
+                   "format=gbrp16le"])
     rc, out, err = run_decode(job, [ffmpeg, "-hide_banner", "-nostats", "-v", "error", "-ss", f"{seek:.4f}",
-                                    "-i", path, "-frames:v", "1", "-an", "-sn", "-vf", vf, "-f", "rawvideo", "-"],
+                                    "-i", path, *stream_map(stream), "-frames:v", "1", "-an", "-sn", "-vf", vf,
+                                    "-f", "rawvideo", "-"],
                               ffmpeg, timeout=120, gpu=gpu)
     if rc != 0 or not out:
         raise RuntimeError(err.decode("utf-8", "replace")[:300])
@@ -437,16 +563,14 @@ def decode_hdr_planes(raw, w, h, transfer):
 
 
 # ------------------------------------------------------------------ whole-clip quality (VMAF / PSNR / SSIM)
-def _chain(crop=None, scale=None, fps=None, pix="yuv420p", shift_crop=None):
-    f = []
+def _chain(crop=None, scale=None, timing=(), pix="yuv420p", shift_crop=None):
+    f = list(timing)
     if crop:
         f.append("crop={2}:{3}:{0}:{1}:exact=1".format(*crop))
     if scale:
         f.append(f"scale={scale[0]}:{scale[1]}:flags=bicubic")
     if shift_crop:
         f.append("crop={2}:{3}:{0}:{1}:exact=1".format(*shift_crop))
-    if fps:
-        f.append(f"fps={fps:.6f}")
     f.append(f"format={pix}")
     f.append("setsar=1")
     return ",".join(f)
@@ -461,9 +585,30 @@ VMAF_MODEL_ARGS = {
 }
 
 
+def _on_grid(src, grid):
+    """How one input is put on the comparison's constant rate: (seek seconds, filters).
+    Frame n of the result is the one shown n / grid seconds after src's start - the last one that began by then,
+    as a player does - so variable and different frame rates pair up at their real times.
+    The frames come from the key frame before the seek on (-noaccurate_seek), with negative times: the rate filter
+    needs the one that was already on screen at the start, however long ago it began, and drops the rest.
+    The seek lands a quarter of a frame early and the times are then set half of that early, so times rounded by
+    the container (Matroska: whole milliseconds) never push a frame into its neighbour's place."""
+    quarter = 0.25 / max(grid, src.get("fps") or grid)
+    start = max(0.0, src.get("start") or 0.0)
+    late = str(src.get("path") or "").lower().endswith(LATE_SEEK)      # no index: a seek there lands on the key
+    seek = max(0.0, start - quarter - (LATE_SEEK_BACK if late else 0.0))   # frame after it, so aim well before
+    lead = start - seek
+    timing = [f"setpts=PTS-{lead + quarter / 2:.6f}/TB", f"fps={grid:.6f}:start_time=0:round=up"]
+    if src.get("dur"):                        # (the rate filter may repeat the last frame once at the end)
+        timing.append(f"trim=end_frame={max(1, round(src['dur'] * grid))}")
+    return seek, timing
+
+
 def build_quality_command(ffmpeg, ref, test, use_vmaf, subsample=1, threads=None, model="standard"):
-    """ref/test: dicts with path, start, crop (coded px), size (w, h after crop), fps, deep (bool), shift (dx, dy)
-    plus 'dur' (seconds or None). Returns (args, outputs) – outputs names the log files written into cwd."""
+    """ref/test: dicts with path, start, crop (coded px), size (w, h after crop), fps, deep (bool), shift (dx, dy),
+    stream (see stream_map) plus 'dur' (seconds or None). Both are compared at one constant rate, ref's fps: result
+    frame n is the moment n / fps after the start, whatever the files' own frame times are.
+    Returns (args, outputs) – outputs names the log files written into cwd."""
     pix = "yuv420p10le" if (ref.get("deep") or test.get("deep")) else "yuv420p"
     W, H = ref["size"]
     # test content is displaced by (dx, dy) ref pixels: test(x, y) == ref(x - dx, y - dy)
@@ -473,26 +618,27 @@ def build_quality_command(ffmpeg, ref, test, use_vmaf, subsample=1, threads=None
     ref_shift = (max(0, -dx), max(0, -dy), ow, oh) if (dx or dy) else None
     test_shift = (max(0, dx), max(0, dy), ow, oh) if (dx or dy) else None
     t_scale = (W, H) if tuple(test["size"]) != (W, H) else None
-    t_fps = ref["fps"] if ref.get("fps") and test.get("fps") and abs(ref["fps"] - test["fps"]) > 0.01 else None
-    test_chain = _chain(test.get("crop"), t_scale, t_fps, pix, test_shift)
-    ref_chain = _chain(ref.get("crop"), None, None, pix, ref_shift)
+    grid = ref.get("fps") or test.get("fps") or 25.0
+    t_seek, t_time = _on_grid(test, grid)
+    r_seek, r_time = _on_grid(ref, grid)
+    test_chain = _chain(test.get("crop"), t_scale, t_time, pix, test_shift)
+    ref_chain = _chain(ref.get("crop"), None, r_time, pix, ref_shift)
+    t_in, r_in = (f"[{k}:{stream_select(d.get('stream'))}]" for k, d in ((0, test), (1, ref)))
     threads = threads or max(1, (os.cpu_count() or 4))
     if use_vmaf:
         metric = (f"[dist][ref]libvmaf=log_fmt=json:log_path=vmaf.json:n_threads={threads}"
                   f":model={VMAF_MODEL_ARGS.get(model, VMAF_MODEL_ARGS['standard'])}"
                   f":n_subsample={max(1, int(subsample))}:feature='name=psnr|name=float_ssim':shortest=1")
-        graph = f"[0:v]{test_chain}[dist];[1:v]{ref_chain}[ref];{metric}"
+        graph = f"{t_in}{test_chain}[dist];{r_in}{ref_chain}[ref];{metric}"
         outputs = ["vmaf.json"]
     else:
-        graph = (f"[0:v]{test_chain},split[d1][d2];[1:v]{ref_chain},split[r1][r2];"
+        graph = (f"{t_in}{test_chain},split[d1][d2];{r_in}{ref_chain},split[r1][r2];"
                  f"[d1][r1]psnr=stats_file=psnr.log:shortest=1[o1];[d2][r2]ssim=stats_file=ssim.log:shortest=1[o2]")
         outputs = ["psnr.log", "ssim.log"]
     args = [ffmpeg, "-hide_banner", "-nostdin", "-nostats", "-v", "error", "-progress", "pipe:1"]
-    for src in (test, ref):
-        if src.get("start", 0) > 0:
-            args += ["-ss", f"{src['start']:.4f}"]
-        if src.get("dur"):
-            args += ["-t", f"{src['dur']:.4f}"]
+    for src, seek in ((test, t_seek), (ref, r_seek)):
+        if seek > 0:
+            args += ["-noaccurate_seek", "-ss", f"{seek:.6f}"]
         args += ["-i", os.path.abspath(src["path"])]
     args += ["-filter_complex", graph]
     if not use_vmaf:
@@ -528,12 +674,12 @@ def parse_psnr_ssim(psnr_text, ssim_text):
         try:
             pn.append(int(d["n"]) - 1)
             v = d.get("psnr_y", d.get("psnr_avg", "nan"))
-            pv.append(99.0 if v == "inf" else float(v))
+            pv.append(99.0 if v == "inf" else min(float(v), 98.99))     # 99 = identical, and nothing else is
         except (KeyError, ValueError):
             continue
     sv = {}
     for line in ssim_text.splitlines():
-        m = re.match(r"n:(\d+)\s+Y:([\d.]+)", line.strip())
+        m = re.match(r"n:(\d+)\s+Y:(-?[\d.]+)", line.strip())
         if m:
             sv[int(m.group(1)) - 1] = float(m.group(2))
     n = np.asarray(pn)
@@ -541,8 +687,28 @@ def parse_psnr_ssim(psnr_text, ssim_text):
             "ssim": np.asarray([sv.get(int(k), np.nan) for k in n])}
 
 
+def _is_deep(job, ffmpeg, src):
+    """More than 8 bits per value? Taken from `deep` when that is True, otherwise read from the file: the window
+    may not know yet (its file details arrive a moment after a video opens)."""
+    if src.get("deep"):
+        return True
+    beside = os.path.join(os.path.dirname(ffmpeg), os.path.basename(ffmpeg).lower().replace("ffmpeg", "ffprobe"))
+    probe = beside if os.path.isfile(beside) else find_ffprobe()
+    if not probe:
+        return False
+    try:
+        _rc, out, _err = job.run([probe, "-v", "error", "-select_streams", stream_select(src.get("stream")),
+                                  "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", src["path"]], timeout=30)
+    except OSError:
+        return False
+    words = out.decode("utf-8", "replace").split()
+    return bool(words) and (parse_pix_fmt(words[0].strip(","))[0] or 8) > 8
+
+
 def clip_quality(job, ffmpeg, ref, test, use_vmaf, subsample=1, expected_frames=None, model="standard"):
-    """Run the comparison; returns dict(n, vmaf, psnr, ssim) per analysed frame (n = frame index from start)."""
+    """Run the comparison; returns dict(n, vmaf, psnr, ssim) per analysed frame (n = frame index from the start,
+    so the frame is the moment n / ref's fps after it)."""
+    ref, test = (dict(d, deep=_is_deep(job, ffmpeg, d)) for d in (ref, test))
     args, outputs = build_quality_command(ffmpeg, ref, test, use_vmaf, subsample, model=model)
     hw_args, used = _with_hw(args, ffmpeg, (bool(test.get("gpu")), bool(ref.get("gpu"))))   # inputs: test, ref
     try:
@@ -564,24 +730,31 @@ def _clip_quality_run(job, args, outputs, use_vmaf, expected_frames):
     p = None
     try:
         p = job.popen(args, low_priority=True, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        errbuf = []
-        threading.Thread(target=lambda: errbuf.append(p.stderr.read()), daemon=True).start()
-        t0 = time.monotonic()
-        for raw in iter(p.stdout.readline, b""):
-            line = raw.decode("utf-8", "replace").strip()
-            if line.startswith("frame=") and expected_frames:
+        errors = _drain(p.stderr)
+        t0 = moved = time.monotonic()
+        last = None
+        for line in _lines(job, p, idle=STALL_SECONDS):
+            if line.startswith("frame="):
                 try:
                     fr = int(line.split("=", 1)[1])
                 except ValueError:
+                    continue
+                if fr != last:
+                    last, moved = fr, time.monotonic()
+                elif time.monotonic() - moved > STALL_SECONDS:      # it still talks, but gets no further
+                    raise Stalled(TIMEOUT_TEXT)
+                if not expected_frames:
                     continue
                 frac = min(0.999, fr / expected_frames)
                 el = time.monotonic() - t0
                 eta = el / frac * (1 - frac) if frac > 0.02 else None
                 job.report(frac, f"frame {fr} / {expected_frames}" + (f" · ~{eta:.0f} s left" if eta else ""))
-            job.check()
-        p.wait()
+        try:
+            p.wait(timeout=STALL_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise Stalled(TIMEOUT_TEXT) from None
         job.check()
-        err = (errbuf[0] if errbuf else b"").decode("utf-8", "replace")
+        err = errors()
         if p.returncode != 0:
             details = err.strip()[-1200:] or f"ffmpeg exited with {p.returncode}"
             log.error("quality comparison failed (exit code %s):\n%s", p.returncode, details)
@@ -595,6 +768,10 @@ def _clip_quality_run(job, args, outputs, use_vmaf, expected_frames):
             with open(os.path.join(tmp, o), "r", encoding="utf-8", errors="replace") as f:
                 texts.append(f.read())
         return parse_psnr_ssim(*texts)
+    except Stalled:
+        log.error("quality comparison stopped: no progress for %.0f s", STALL_SECONDS)
+        raise AnalysisError("The comparison got stuck and was stopped. Check that both videos play, then try again.",
+                            TIMEOUT_TEXT) from None
     finally:
         if p is not None and p.poll() is None:      # cancelled mid-run: ffmpeg still holds the log files open
             try:
@@ -634,29 +811,37 @@ def _damage(msg):
     return None
 
 
-def sample_luma(job, ffmpeg, path, t, fps, crop, size, nframes=2, gpu=False, shape=None):
+def sample_luma(job, ffmpeg, path, t, fps, crop, size, nframes=2, gpu=False, shape=None, later=0, stream=None):
     """Decode nframes consecutive frames starting at t as float32 luma (0..255) at native size (size = the
-    stored picture after the crop). shape = (w, h) the picture is shown at when its pixels are not square
-    (HDV, DVD): the frames are then stretched to it the way the player does.
+    stored picture after the crop). later: also the frame that many frames after the first, as the last one.
+    shape = (w, h) the picture is shown at when its pixels are not square (HDV, DVD): the frames are then
+    stretched to it the way the player does. stream: FFmpeg's index of the video track (None: its own choice).
     Returns (frames, problem) – problem is a short text when the data there looks damaged / missing."""
     fps = fps or 25.0
-    seek = max(0.0, t - 0.25 / fps)
+    seek, vf, _more = _read_from(path, t - 0.25 / fps)
     w, h = int(size[0]), int(size[1])
-    vf = []
+    if later >= nframes:
+        vf.append(f"select='lt(n,{nframes})+eq(n,{later})'")
+        nframes += 1
     if crop:
         vf.append("crop={2}:{3}:{0}:{1}:exact=1".format(*crop))
     if shape and (int(shape[0]), int(shape[1])) != (w, h):
         w, h = int(shape[0]), int(shape[1])
         vf.append(f"scale={w}:{h}:flags=bicubic")
     vf.append("format=gray16le")
+    # passthrough: every stored frame once, none repeated or dropped to fit a frame rate
     args = [ffmpeg, "-hide_banner", "-nostats", "-v", "error", "-ss", f"{seek:.4f}", "-i", path,
+            *(["-map", f"0:{stream}"] if stream is not None else []), "-fps_mode", "passthrough",
             "-frames:v", str(nframes), "-an", "-sn", "-vf", ",".join(vf), "-f", "rawvideo", "-"]
     rc, out, err = run_decode(job, args, ffmpeg, timeout=240, low_priority=True, gpu=gpu)
     msg = err.decode("utf-8", "replace").strip()
-    n = len(out) // (w * h * 2)
+    one = w * h * 2
+    n = len(out) // one
     if rc != 0 or n < 1:
         return [], (msg.splitlines()[-1][:120] if msg else "no frame could be decoded here")
-    a = np.frombuffer(out[:n * w * h * 2], dtype=np.uint16).reshape(n, h, w)
+    if len(out) % one:                             # another picture size than expected: the frames would be scrambled
+        return [], "the picture has an unexpected size here"
+    a = np.frombuffer(out[:n * one], dtype=np.uint16).reshape(n, h, w)
     frames = [f.astype(np.float32) / 257.0 for f in a]
     dmg = _damage(msg) if msg else None
     if dmg:

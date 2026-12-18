@@ -33,12 +33,12 @@ PATH. Whole-clip VMAF needs a build that includes libvmaf, such as the "full" bu
 * The tests make their own small test videos with FFmpeg. To also run the real-footage checks, set
   `VC_REAL_CLIP_DIR` to a folder of sub-folders that each hold `good.mkv`, `bad.mkv` and `small.mkv`
   (1920x1080 / 960x540, 25 fps).
-* Two tests are expected failures (`xfail`): heavy grain can still hide blocking from the quality score.
+* `tests\test_score_fair.py` holds every case where a worse copy once won the score. Add new ones there.
 
 ### Screenshots of the real window (`tools\look.py`)
 
-`tools\look.py` runs the real window from source and saves screenshots, but the window is see-through, cannot
-take focus, ignores the mouse and has no taskbar button:
+`tools\look.py` runs the real window from source and saves screenshots. The window is a normal, solid one, but it
+opens behind all other windows, never takes focus and has no taskbar button, so you can keep working:
 
 ```
 .venv\Scripts\python.exe tools\look.py --out <folder> --shots main,settings <video> <video>
@@ -52,7 +52,8 @@ The design-audit checks run offscreen without a window: `tests\test_ui_*.py` (fo
 
 It sets `VC_TEST_QUIET=1` and `VC_DATA_DIR=<folder>\data` itself, so it never touches your own settings, an open
 VidVsVid window or the Explorer menu. Both switches work only when running from source; the built app
-ignores them. `tests\test_quiet_mode.py` proves it by watching the foreground window during a run.
+ignores them. `tests\test_quiet_mode.py` proves it by watching the foreground window during a run and checking
+that no other program's window lies behind it. `VC_TEST_HIDDEN=1` makes the window see-through instead.
 `VC_UPDATE_FEED=<json file>` (source only) stands in for GitHub's "latest release" answer.
 
 ## Build the app
@@ -75,7 +76,8 @@ License, so the download must always carry their licence texts (`licenses\`, `TH
 * The version lives in one place: `APP_VERSION` in `vidvsvid\util.py` (MAJOR.MINOR.PATCH). The build reads
   it for the exe's file properties and the zip name; the app shows it in the About window.
 * `CHANGELOG.md` is the one source for the app's "What's new" window. Its newest entry must be the app's
-  version (a test checks this). At most five named items per version.
+  version (a test checks this). At most five named items per version. Older copies read it from the release's
+  tag, so the tag must hold the finished changelog.
 * A release is a git tag `vX.Y.Z` plus a GitHub release with two files, always with these names:
   **`VidVsVid-Setup.exe`** (the installer; the README's download button links to
   `releases/latest/download/VidVsVid-Setup.exe`, and installed copies update themselves only from an asset of

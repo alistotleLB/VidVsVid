@@ -30,6 +30,7 @@ class VideoInfo:
     codec_id: str = ""                               # ffmpeg / mpv codec name, e.g. "h264", "hevc", "av1"
     hdr: bool = False                                # an HDR picture of any kind (also Dolby Vision profile 5,
                                                      # whose transfer stays "": see build_from_ffprobe)
+    full_range: bool = False                         # levels stored 0-255 ("pc"), not the usual 16-235
 
 
 # ------------------------------------------------------------------ helpers
@@ -95,6 +96,7 @@ def parse_pix_fmt(pf):
 
 RANGE_NAMES = {"tv": "Limited (16–235)", "limited": "Limited (16–235)", "mpeg": "Limited (16–235)",
                "pc": "Full (0–255)", "full": "Full (0–255)", "jpeg": "Full (0–255)"}
+FULL_RANGE = ("pc", "full", "jpeg")
 MATRIX_NAMES = {"bt709": "BT.709", "bt.709": "BT.709", "bt470bg": "BT.601 (625)", "smpte170m": "BT.601 (525)",
                 "bt.601": "BT.601", "bt2020nc": "BT.2020 (non-const.)", "bt2020c": "BT.2020 (const.)",
                 "bt.2020-ncl": "BT.2020 (non-const.)", "bt.2020-cl": "BT.2020 (const.)", "rgb": "RGB / identity",
@@ -164,8 +166,31 @@ def _sample_depth(st):
 
 
 # ------------------------------------------------------------------ ffprobe
-def run_ffprobe(ffprobe, path):
-    """Return (probe_json, first_frame_json) – either may be None."""
+def _video_stream(probe, stream=None):
+    """The video track with FFmpeg's index `stream`, else the first one; cover art never counts. None: no video."""
+    vids = [s for s in (probe or {}).get("streams", [])
+            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")]
+    return next((s for s in vids if stream is not None and s.get("index") == stream), vids[0] if vids else None)
+
+
+def _scan_type(vs, f0):
+    """FFmpeg's field orders name the field stored first, then the one SHOWN first (AV_FIELD_TB: top coded first,
+    bottom displayed first). When the file does not say, its first decoded frame does."""
+    order = vs.get("field_order")
+    first = {"tt": "top", "bb": "bottom", "tb": "bottom", "bt": "top"}.get(order)
+    if order == "progressive" or (vs.get("codec_name") or "").lower() in ("av1", "vp8", "vp9"):   # never interlaced
+        return "Progressive"
+    if first is None and order not in (None, "", "unknown"):
+        return order
+    if first is None and f0.get("interlaced_frame") is not None:
+        if not int(f0["interlaced_frame"]):
+            return "Progressive"
+        first = "top" if int(f0.get("top_field_first") or 0) else "bottom"
+    return f"Interlaced ({first} first)" if first else "Unspecified"
+
+
+def run_ffprobe(ffprobe, path, stream=None):
+    """Return (probe_json, first_frame_json) – either may be None. The frame is the chosen video track's."""
     flags = no_window_flags()
 
     def run(args, timeout):
@@ -181,7 +206,8 @@ def run_ffprobe(ffprobe, path):
             return None
 
     probe = run(["-show_format", "-show_streams"], 30)
-    frame = run(["-select_streams", "v:0", "-read_intervals", "%+#1", "-show_frames"], 40)
+    vs = _video_stream(probe, stream) or {}
+    frame = run(["-select_streams", str(vs.get("index", "V:0")), "-read_intervals", "%+#1", "-show_frames"], 40)
     return probe, frame
 
 
@@ -233,10 +259,10 @@ def _hdr_from_ffprobe(vs, side):
     return "SDR", details
 
 
-def build_from_ffprobe(path, probe, frame, mpvd):
+def build_from_ffprobe(path, probe, frame, mpvd, stream=None):
     fmt = (probe or {}).get("format", {})
     streams = (probe or {}).get("streams", [])
-    vs = next((s for s in streams if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+    vs = _video_stream(probe, stream)
     if vs is None:
         return None
     auds = [s for s in streams if s.get("codec_type") == "audio"]
@@ -290,9 +316,7 @@ def build_from_ffprobe(path, probe, frame, mpvd):
                 codec_line += f" · L{2 + (lv >> 2)}.{lv & 3}"
         except (ValueError, TypeError):
             pass
-    field_order = vs.get("field_order")
-    scan = {"progressive": "Progressive", "tt": "Interlaced (top first)", "bb": "Interlaced (bottom first)",
-            "tb": "Interlaced (top first)", "bt": "Interlaced (bottom first)"}.get(field_order, "Progressive" if not field_order or field_order == "unknown" else field_order)
+    scan = _scan_type(vs, f0)
     rot = None
     for s in vs.get("side_data_list", []):
         if "rotation" in s:
@@ -367,15 +391,18 @@ def build_from_ffprobe(path, probe, frame, mpvd):
                      summary=summ, fps=fps, duration=dur or 0.0, width=w, height=h, source="ffprobe",
                      transfer=transfer, matrix=mat, deep=bool(depth and depth > 8),
                      codec_id=str(vs.get("codec_name") or "").lower(),
-                     hdr=bool(transfer) or (hdr_label.startswith("Dolby Vision") and "base layer: none" in hdr_label))
+                     hdr=bool(transfer) or (hdr_label.startswith("Dolby Vision") and "base layer: none" in hdr_label),
+                     full_range=str(rng or "").lower() in FULL_RANGE)
 
 
 # ------------------------------------------------------------------ mpv fallback
-def build_from_mpv(path, d):
+def build_from_mpv(path, d, stream=None):
     d = d or {}
     vp = d.get("video_params") or {}
     tracks = d.get("track_list") or []
-    vt = next((t for t in tracks if t.get("type") == "video" and not t.get("albumart")), {})
+    vids = [t for t in tracks if t.get("type") == "video" and not t.get("albumart")]
+    vt = (next((t for t in vids if stream is not None and t.get("ff-index") == stream), None)
+          or next((t for t in vids if t.get("selected")), vids[0] if vids else {}))
     at = [t for t in tracks if t.get("type") == "audio"]
     size = d.get("file_size") or (os.path.getsize(path) if os.path.exists(path) else None)
     dur = d.get("duration") or 0.0
@@ -429,16 +456,17 @@ def build_from_mpv(path, d):
                      summary=summ, fps=float(fps or 0), duration=float(dur or 0), width=int(w or 0), height=int(h or 0),
                      source="mpv", transfer=gamma if gamma in ("pq", "hlg") else "",
                      matrix=ffmpeg_matrix(mat),
-                     deep=bool(depth and depth > 8),
+                     deep=bool(depth and depth > 8), full_range=str(lev or "").lower() in FULL_RANGE,
                      codec_id=str(vt.get("codec") or d.get("video_format") or "").lower())
 
 
-def gather(path, ffprobe, mpvd):
-    """Blocking – call from a worker thread."""
+def gather(path, ffprobe, mpvd, stream=None):
+    """Blocking – call from a worker thread. stream: the video track to describe (FFmpeg's index; None = the
+    main one)."""
     if ffprobe:
-        probe, frame = run_ffprobe(ffprobe, path)
+        probe, frame = run_ffprobe(ffprobe, path, stream)
         if probe:
-            info = build_from_ffprobe(path, probe, frame, mpvd)
+            info = build_from_ffprobe(path, probe, frame, mpvd, stream)
             if info:
                 return info
-    return build_from_mpv(path, mpvd)
+    return build_from_mpv(path, mpvd, stream)

@@ -15,6 +15,11 @@ log = logging.getLogger(__name__)
 GL_RGBA16 = 0x805B
 
 
+# python-mpv drops a picture-ready callback the moment it is replaced, while mpv's own thread may still be inside it.
+# That crashed the app in 8 of 70 starts. Keeping the few old ones alive costs nothing.
+_OLD_CALLBACKS = []
+
+
 class Slot(QObject):
     flip_y = False         # shared: how mpv renders into our FBO (auto-calibrated per machine)
     calibrated = False
@@ -22,11 +27,15 @@ class Slot(QObject):
     fileLoaded = Signal(int)
     fileFailed = Signal(int, str)
     reconfig = Signal(int)
+    _ended = Signal(object, str)     # (mpv's number of the file that failed, why), from mpv's thread
 
     def __init__(self, idx, hwdec="auto-copy", cscale="bilinear", tonemap="auto"):
         super().__init__()
         self.idx = idx
         self.path = None
+        self.load_id = 0          # changes with every file opened or closed here: tells one load from the next
+        self._entry = None        # mpv's own number of the file it was last given
+        self._ended.connect(self._on_ended)
         self.has_media = False
         self.has_frame = False
         self.dims = None          # (display width, display height)
@@ -106,9 +115,21 @@ class Slot(QObject):
                 if reason == "error":
                     err = d.get("file_error") or "could not be opened"
                     err = err.decode() if isinstance(err, bytes) else str(err)
-                    self.fileFailed.emit(self.idx, err)
+                    self._ended.emit(d.get("playlist_entry_id"), err)
             except Exception:  # noqa: BLE001
                 log.debug("end-file event could not be parsed", exc_info=True)
+
+    def _on_ended(self, entry, err):
+        """A file could not be opened (on the window's thread): an earlier one, already replaced, is not news."""
+        if self.has_media and (entry is None or self._entry is None or int(entry) == self._entry):
+            self.fileFailed.emit(self.idx, err)
+
+    def _playlist_entry(self):
+        """mpv's number of the file it holds (None if it does not say)."""
+        try:
+            return int(self._get("playlist")[-1]["id"])
+        except (TypeError, KeyError, IndexError, ValueError):
+            return None
 
     def _observe(self, name, value):
         self._obs[name] = value
@@ -140,6 +161,7 @@ class Slot(QObject):
 
     def open(self, path):
         self._obs.clear()                 # pushed values of the previous file
+        self.load_id += 1
         self.path = path
         self.has_media = True
         self.has_frame = False
@@ -157,6 +179,7 @@ class Slot(QObject):
         self.fps = 0.0
         self.player.pause = True
         self.player.loadfile(path)
+        self._entry = self._playlist_entry()
 
     def clear(self):
         try:
@@ -164,6 +187,7 @@ class Slot(QObject):
         except Exception:  # noqa: BLE001
             log.debug("stop failed", exc_info=True)
         self.path = None
+        self.load_id += 1
         self.held = False
         self.hold_tc = ""
         self.ring_drop()
@@ -218,6 +242,21 @@ class Slot(QObject):
         fps = self._get("container_fps") or self._get("estimated_vf_fps") or 0.0
         self.fps = float(fps)
 
+    def video_index(self):
+        """FFmpeg's stream index of the video track mpv is playing (None while unknown): a file can hold several."""
+        tracks = self._get("track_list")
+        for tr in tracks if isinstance(tracks, (list, tuple)) else ():
+            if isinstance(tr, dict) and tr.get("type") == "video" and tr.get("selected"):
+                n = tr.get("ff-index")
+                return int(n) if n is not None else None
+        return None
+
+    def no_picture(self):
+        """True when mpv opened the file and found only sound in it."""
+        tracks = self._get("track_list")
+        return bool(tracks) and isinstance(tracks, (list, tuple)) and not any(
+            isinstance(tr, dict) and tr.get("type") == "video" for tr in tracks)
+
     def mpv_info(self):
         g = self._get
         return {"video_params": g("video_params"), "track_list": g("track_list"), "duration": g("duration"),
@@ -255,7 +294,8 @@ class Slot(QObject):
         (A plain exact seek shows the first frame at or AFTER the target, i.e. one frame late for any target
         between two frames.)"""
         fd = 1.0 / (self.fps or 25.0)
-        self.seek(max(0.0, t - fd + 0.006) if t > fd else max(0.0, t - 0.5 * fd))
+        # any time inside the first frame is the very start; 1 ms is the rounding of a file's time stamps
+        self.seek(0.0 if t < fd - 0.001 else t - fd + min(0.006, 0.5 * fd))
 
     def frame_step(self):
         """Show the next frame by decoding just that one frame (a seek would re-decode from the last key frame,
@@ -561,6 +601,7 @@ class Slot(QObject):
     def free_gl(self):
         if self.ctx is not None:
             try:
+                _OLD_CALLBACKS.append(self.ctx._update_fn_wrapper)
                 self.ctx.update_cb = None
                 self.ctx.free()
             except Exception:  # noqa: BLE001

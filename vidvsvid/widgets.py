@@ -1068,7 +1068,7 @@ class MetricsView(QWidget):
         det = m.get("detail_pct", float("nan"))
         det_ok = det == det
         return [
-            ("PSNR", f"{m['psnr']:.2f} dB" if m["psnr"] < 99 else "identical", (m["psnr"] - 20) / 40),
+            ("PSNR", "identical" if m.get("identical") else f"{m['psnr']:.2f} dB", (m["psnr"] - 20) / 40),
             ("SSIM (luma)", f"{m['ssim']:.4f}", (m["ssim"] - 0.8) / 0.2),
             ("Average difference", f"{m['mean_abs']:.2f} / 255", 1 - m["mean_abs"] / 8.0),
             ("Fine detail", f"{det:.0f}% of reference" if det_ok else "—", (1 - abs(det - 100) / 50) if det_ok else 0),
@@ -1223,7 +1223,8 @@ class GraphStrip(QWidget):
         self.setMouseTracking(True)
         self._fps = 0.0
         self.quality = {}        # slot -> dict(t, vmaf, psnr, ssim)
-        self.bitrate = {}        # slot -> dict(t, size, key)
+        self.bitrate = {}        # slot -> dict(t, size, key), in the file's own time
+        self.offsets = {}        # slot -> seconds: file time = timeline time + offset
         self.mode = "VMAF"
         self.dur = 0.0
         self.t = 0.0
@@ -1265,6 +1266,13 @@ class GraphStrip(QWidget):
             self.mode = self.available_modes()[0]
         self.update()
 
+    def set_offsets(self, offsets):
+        """Time offsets of the videos: their bit rate and key frames are drawn where they play on the timeline."""
+        if offsets != self.offsets:
+            self.offsets = dict(offsets)
+            self._rev += 1
+            self.update()
+
     def set_time(self, t, dur):
         self.t, self.dur = t, dur
         self.update()
@@ -1300,7 +1308,10 @@ class GraphStrip(QWidget):
                     br = (cs[hi] - cs[lo]) * 8 / np.maximum(covered, dt) / 1e6
                     self._br_cache[key] = (t, br)
                 tt, vv = self._br_cache[key]
-                out.append((slot, tt, vv))
+                off = self.offsets.get(slot, 0.0)
+                a, b = np.searchsorted(tt, [off - 1e-6, off + self.dur + 1e-6])     # the part on the timeline
+                if b > a:
+                    out.append((slot, tt[a:b] - off, vv[a:b]))
         else:
             k = {"VMAF": "vmaf", "PSNR": "psnr", "SSIM": "ssim"}[self.mode]
             for slot, d in sorted(self.quality.items()):
@@ -1362,7 +1373,8 @@ class GraphStrip(QWidget):
             paths.append((slot, path))
             if use_max and slot in self.bitrate:
                 d = self.bitrate[slot]
-                kt = d["t"][d["key"]]
+                kt = d["t"][d["key"]] - self.offsets.get(slot, 0.0)
+                kt = kt[(kt >= -1e-6) & (kt <= self.dur + 1e-6)]
                 if len(kt) < pr.width() / 2:
                     ticks.append((slot, (pr.left() + pr.width() * (kt / self.dur)).tolist()))
         self._plot = (series, lo, hi, paths, ticks)
@@ -1637,8 +1649,8 @@ class ScoreView(QWidget):
     # (key, name, explanation). The explanation is not drawn: it is the row's tooltip (tip_at). Each one is at
     # most 20 plain words and says whether higher or lower is better (a test counts).
     ROWS = [("detail", "Sharpness & detail",
-             "How crisp the picture is and how much fine texture it keeps, compared with the sharpest version. "
-             "Higher is better."),
+             "How much fine detail the picture holds, compared with the most detailed version. Sharpening alone adds "
+             "nothing. Higher is better."),
             ("block", "Compression artifacts",
              "Small squares that appear when a video is squeezed too hard, mostly in dark or fast scenes. "
              "Lower is better."),
@@ -1746,16 +1758,15 @@ class ScoreView(QWidget):
                 p.drawText(QRectF(10, 0, W - 20, h), Qt.AlignCenter | Qt.TextWordWrap, hint)
             return h
         slots = res["slots"]
-        best = res["best"]
         n = len(slots)
         # ---- score cards
         gap = 8
         tw = (W - 8 - gap * (n - 1)) / max(1, n)
         if p:
-            top = sorted((res["scores"][s]["score"] for s in slots), reverse=True)
             # outline and badge only when the verdict names a winner: closer than quality.SAME_WITHIN it says
             # the versions "look about the same" (81.4 and 80.9 both show 81)
-            badge = n > 1 and top[0] - top[1] >= quality.SAME_WITHIN
+            best = res["winner"] if "winner" in res else quality.winner(res["scores"])
+            badge = best is not None
             for k, s in enumerate(slots):
                 r = QRectF(4 + k * (tw + gap), 4, tw, self.CARD_H)
                 col = QColor(theme.SLOT_COLORS[s])     # the winner is outlined in its own colour
@@ -1767,7 +1778,8 @@ class ScoreView(QWidget):
                 # card has no empty second row and every card reads the same way.
                 num = _font(base, FS_NUMBER, bold=True)
                 fn = QFontMetrics(num)
-                text = f"{res['scores'][s]['score']:.0f}"
+                score = res["scores"][s]["score"]
+                text = "—" if score != score else f"{score:.0f}"          # no fair score: see the verdict
                 d, between = 2 * self.DISC, 10
                 if d + between + fn.horizontalAdvance(text) > r.width() - 12:
                     between = 6                        # three videos in the smallest window

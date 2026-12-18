@@ -9,7 +9,7 @@ import tempfile
 APP_NAME = "VidVsVid"
 APP_TAGLINE = "Video Quality Comparison"
 OLD_APP_NAME = "VideoCompare"  # the app's name up to 2.3: its settings are carried over once (make_settings)
-APP_VERSION = "2.4.1"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
+APP_VERSION = "2.5.0"       # the one place the version lives (MAJOR.MINOR.PATCH); the build script reads it
 # Kept for a later Pro version, hidden for now (Ali, 2026-12-02): "Measure this frame" (with Shift-drag regions)
 # and "Analyze whole clip". Their code still works; True shows them again.
 PRO_TOOLS = False
@@ -221,17 +221,51 @@ def dark_title_bar(widget) -> bool:
 def atomic_open(path, **kw):
     """open(path, "w", **kw) that writes a temporary file next to it and puts it in place only once everything
     was written: a failure (or the app closing) halfway leaves the old file as it was, never a cut-off one."""
-    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp",
+    fd, tmp = tempfile.mkstemp(prefix=TMP_PREFIX, suffix=".tmp",
                                dir=os.path.dirname(os.path.abspath(path)))     # a name of its own, never shared
     try:
         with open(fd, "w", **kw) as f:
             yield f
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        _remove_quietly(tmp)
+        raise
+
+
+TMP_PREFIX = "vidvsvid-"      # short and fixed: a long file name plus an ending can be more than Windows allows
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_whole(path, write, replace=True):
+    """Let write(temporary file) make a file next to `path`, then put it in place under its name; returns the
+    name used. A failed write leaves an older file as it was. replace=False never overwrites: a taken name
+    becomes "name (2).png", "name (3).png" and so on."""
+    stem, ext = os.path.splitext(path)
+    fd, tmp = tempfile.mkstemp(prefix=TMP_PREFIX, suffix=ext, dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    try:
+        write(tmp)
+        if replace:
+            os.replace(tmp, path)
+            return path
+        n, out = 1, path
+        while True:
+            try:
+                if not IS_WIN and os.path.exists(out):        # (there a rename overwrites)
+                    raise FileExistsError(out)
+                os.rename(tmp, out)
+                return out
+            except FileExistsError:
+                n += 1
+                out = f"{stem} ({n}){ext}"
+    except BaseException:
+        _remove_quietly(tmp)
         raise
 
 
@@ -265,8 +299,12 @@ def fmt_duration(sec):
 
 
 def fmt_tc(t, fps):
-    """HH:MM:SS:FF timecode (non-drop) for time t at the given fps."""
+    """HH:MM:SS:FF timecode (non-drop) for time t at the given fps. A video with about one frame a second or
+    fewer (a time-lapse) has no frames to count inside a second: its clock shows the real time, ending in 00."""
     fps = fps if fps and fps > 0 else 25.0
+    if fps < 1.5:
+        secs = int(max(0.0, t) + 1e-6)
+        return f"{secs // 3600:02d}:{(secs // 60) % 60:02d}:{secs % 60:02d}:00"
     nom = int(round(fps))
     total_frames = int(max(0.0, t) * fps + 1e-6)
     ff = total_frames % nom
@@ -282,7 +320,7 @@ def frame_index(t, fps):
 def fmt_fps(fps):
     if not fps:
         return "—"
-    if abs(fps - round(fps)) < 0.005:
+    if fps >= 0.5 and abs(fps - round(fps)) < 0.005:
         return f"{int(round(fps))}"
     return f"{fps:.3f}".rstrip("0").rstrip(".")
 

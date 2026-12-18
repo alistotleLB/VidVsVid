@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, 
                                QSizePolicy, QSpinBox, QStyle, QStyleOptionComboBox, QStylePainter, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
-from . import about, analysis, dialogs, jobs, metadata, quality, session, theme, updates, util, wheel
+from . import about, analysis, dialogs, jobs, metadata, scoring, session, theme, updates, util, wheel
 from .canvas import CHANNELS, DIFF_STYLES, ENHANCE, FILTERS, WIPE_ORIENT, GLCanvas
 from .overlay import Overlay
 from .settings_dialog import BACKGROUNDS, TONEMAPS, SettingsDialog
@@ -100,19 +100,6 @@ def shown_size(size, coded, dims):
     if par > 1.0:
         return max(2, int(round(size[0] * par / 2)) * 2), int(size[1])
     return int(size[0]), max(2, int(round(size[1] / par / 2)) * 2)
-
-
-def hdr_mix_note(plan, names):
-    """[one warning] when some versions are HDR and others are not, else []. The score reads the stored
-    picture, and an HDR signal stores contrast differently, so it can read as softer than it looks."""
-    hdr = [names[i] for i in sorted(plan) if plan[i].get("hdr")]
-    sdr = [names[i] for i in sorted(plan) if not plan[i].get("hdr")]
-    if not hdr or not sdr:
-        return []
-
-    def who(n):
-        return (", ".join(n[:-1]) + " and " + n[-1] if len(n) > 1 else n[0]) + (" are" if len(n) > 1 else " is")
-    return [f"{who(hdr)} HDR and {who(sdr)} not, so the score can make HDR look softer than it is"]
 
 
 def _plain_failure(msg, fallback):
@@ -322,8 +309,14 @@ class MainWindow(QMainWindow):
         self._info_drag_h0 = None    # the info table's height when a drag of its edge began
         self._align_wait = 0         # Auto-align: ticks spent waiting for the picture to settle
         self._align_notes = []       # Auto-align: notes for its result line
+        self._align_from = None      # what Auto-align started from (_align_basis)
+        self._align_writing = False  # Auto-align is entering its own result (that must not stop it)
+        self._offset_fps = 0.0       # the frame rate the time boxes count in (0 = none known yet)
+        self._areas = [None, None, None]     # each video's picture area without its bars, as last used
+        self._info_stream = {}       # slot -> the video track its details were read for
+        self._tick_master = None     # the video the others followed at the last playback tick
         self._dark_tb = False        # the dark title bar was asked for
-        self.session_path = None
+        self._forget_session()
 
         # playback state
         self.t = 0.0
@@ -911,7 +904,7 @@ class MainWindow(QMainWindow):
             badge.setAlignment(Qt.AlignCenter)
             badge.setStyleSheet(f"background:{theme.SLOT_COLORS[i]};color:#0B0D11;border-radius:11px;font-weight:700;")
             st = QSpinBox()
-            st.setRange(-100000, 100000)
+            st.setRange(-1000000, 1000000)
             st.setToolTip("Shift this clip in time: + shows later frames of this clip, − earlier ones")
             sx = QDoubleSpinBox()
             sy = QDoubleSpinBox()
@@ -1536,6 +1529,8 @@ class MainWindow(QMainWindow):
     # ================================================================ files & sessions
     def _fill_file_menu(self):
         m = self.file_menu
+        for sub in m.findChildren(QMenu, options=Qt.FindDirectChildrenOnly):
+            sub.deleteLater()                # clear() only forgets the lists of the last time
         m.clear()
         m.addAction("Open video…\tCtrl+O", self.open_next)
         rec = m.addMenu("Recent videos")
@@ -1585,7 +1580,8 @@ class MainWindow(QMainWindow):
         about.run(d)
 
     def show_whats_new(self):
-        d = about.WhatsNewDialog(self, APP_VERSION, updates.whats_new(APP_VERSION))
+        """Every version since the one the user updated from; only this one after a fresh install."""
+        d = about.WhatsNewDialog(self, APP_VERSION, updates.changes_since(self.updater.updated_from, APP_VERSION))
         self._whats_new_dlg = d
         about.run(d)
 
@@ -1600,12 +1596,16 @@ class MainWindow(QMainWindow):
     def _first_start(self):
         """Once per start: the tour on a fresh install, What's new the first time a newer version runs."""
         s = self.settings
-        plan = updates.startup_plan(s.value("last_run_version", "", type=str), self._had_settings)
+        last = s.value("last_run_version", "", type=str)
+        plan = updates.startup_plan(last, self._had_settings, APP_VERSION)
         s.setValue("last_run_version", APP_VERSION)
+        if plan == "whats_new":                      # kept, so What's new opens the same list from now on
+            s.setValue("updated_from_version", last or updates.BEFORE_STAMPS)
+        self.updater.updated_from = s.value("updated_from_version", "", type=str)
         s.sync()
         if plan == "tour":
             self.start_tour()
-        elif plan == "whats_new" and updates.whats_new(APP_VERSION):
+        elif plan == "whats_new" and updates.changes_since(self.updater.updated_from, APP_VERSION):
             self.show_whats_new()
 
     def _rect_around(self, widgets):
@@ -1908,12 +1908,41 @@ class MainWindow(QMainWindow):
             w.blockSignals(True)
             w.setValue(v)
             w.blockSignals(False)
+        self._put_offset(slot, self.off_t[slot].value() / self._offset_rate(),      # (the box has a limit)
+                         (self.off_x[slot].value(), self.off_y[slot].value()))
+
+    def _put_offset(self, slot, t, px):
+        """The one place a video's offsets (seconds, pixels) are set."""
         s = self.slots[slot]
-        new_t = t / self.ref_fps()
-        if abs(new_t - s.offset_t) > 1e-9:
+        moved = abs(t - s.offset_t) > 1e-9
+        if moved:
             s.ring_drop()                 # cached frames belong to timeline positions under the old offset
-        s.offset_t = new_t
-        s.offset_px = (float(x), float(y))
+        changed = moved or tuple(px) != tuple(s.offset_px)
+        s.offset_t, s.offset_px = t, px
+        if changed:
+            self._inputs_changed((slot,))
+
+    def _inputs_changed(self, slots=None):
+        """What a comparison is made of has changed: time or position offsets, a video's picture area (black
+        bars), or which videos are open. slots: the videos concerned (None = which ones are open)."""
+        self._stop_align_for_change()
+        stale = getattr(self, "_score_stale", None)
+        if stale is not None:
+            stale()
+
+    def _align_basis(self):
+        """What Auto-align starts from: the reference, and every open video's file, offsets and picture area."""
+        return self.canvas.ref_slot(), [(i, s.path, s.offset_t, tuple(s.offset_px), s.crop)
+                                        for i, s in enumerate(self.slots) if s.has_media]
+
+    def _stop_align_for_change(self, always=False):
+        """When something Auto-align started from has changed, its result would be wrong: it stops and says so.
+        True when it was stopped."""
+        if not self._align_busy or self._align_writing or not (always or self._align_basis() != self._align_from):
+            return False
+        self.cancel_align()
+        self.align_status.setText("Stopped – something changed while it was working. Press Auto-align again.")
+        return True
 
     def _stop_if_using(self, name, slot):
         """Stop job `name` if it works on `slot` (a job without a list of its videos counts as using all of them).
@@ -1952,6 +1981,7 @@ class MainWindow(QMainWindow):
         self.infos[slot] = None
         self.packets[slot] = None
         self.crop_coded[slot] = None
+        self._areas[slot] = None
         self.hdr_cache.pop(slot, None)
         self.hdr_pending.pop(slot, None)
         for n in (f"packets{slot}", f"hdr{slot}", f"bars{slot}"):
@@ -1973,10 +2003,12 @@ class MainWindow(QMainWindow):
         if data and (data["files"][slot] if slot < len(data["files"]) else None) != path:
             # another video than the session's, while it still waits for its own: its alignment, layout and
             # zoom belong to those videos, never to this one
-            self._pending_session = None
+            self._abandon_session()
         first = not self.loaded()
+        if first and self._pending_session is None and self.session_path:
+            self._forget_session()      # none of its videos could be opened: its file must not be saved over
         self._bf_cancel()
-        if self.bars_auto.isChecked() and not self.bars_btn.isChecked():
+        if self.bars_auto.isChecked() and not self.bars_btn.isChecked() and self._pending_session is None:
             self.bars_btn.setChecked(True)
         self.settings.setValue("last_dir", os.path.dirname(path))
         self._remember_file(path)
@@ -1999,25 +2031,58 @@ class MainWindow(QMainWindow):
 
     def clear_slot(self, slot, keep_session=False):
         """keep_session: a session's video that failed to open (the session restores the others)."""
-        if not keep_session:
-            self._pending_session = None    # a closed video ends the wait: the session's settings fit no more
+        if not keep_session and self._pending_session is not None:
+            self._abandon_session()         # a closed video ends the wait: the session's settings fit no more
         self._bf_cancel()
         self.slots[slot].clear()
         self._forget_results(slot)
+        self._set_offsets_silently(slot)
         self.chips[slot].set_path(None)
         self._fit_toolbar_words_soon()
+        if self.playing and not self.moving():
+            self._pause_aligned()           # nothing is left to play
+        if not self.loaded():
+            self._clear_transport()
         self._after_slots_changed()
         if not self.loaded():
+            self._offset_fps = 0.0
+            if not keep_session:
+                self._forget_session()      # what is opened next is another comparison
             self._show_fresh_start()
         self.canvas.update()
+
+    def _clear_transport(self):
+        """Nothing open: back to the start, stopped, without a range."""
+        self.scrub_timer.stop()
+        self.scrub_exact_timer.stop()
+        self._pending_seek = None
+        self._was_playing = False
+        self._waiting.clear()
+        self.t = 0.0
+        if self.in_t is not None or self.out_t is not None:
+            self.clear_inout()
+
+    def _forget_session(self):
+        """No session file belongs to what is open: Save session asks for a name."""
+        self.session_path = None
+        self._session_keep = None            # what this build does not know in it (session.load: "keep")
+        self._session_missing = {}           # slot -> its video that could not be opened: path, beside, offset
+        self._session_ref = None             # the session's reference, while that video is one of those
+        self._session_roi = None             # its marked region, which only the Pro tools use
+        self.setWindowTitle(f"VidVsVid {APP_VERSION}")
+
+    def _abandon_session(self):
+        """Something else was opened or closed before a session was back in place: its file must not be
+        overwritten with the half that was."""
+        self._pending_session = None
+        self._forget_session()
 
     def close_all(self):
         self.clear_inout()                  # first: closing the last video then leaves the standard hint showing
         for i in range(3):
             if self.slots[i].has_media:
                 self.clear_slot(i)
-        self.session_path = None
-        self.setWindowTitle(f"VidVsVid {APP_VERSION}")
+        self._forget_session()
 
     def _bars_at_start(self):
         return self.settings.value("ignore_bars", False, type=bool) or self.bars_auto.isChecked()
@@ -2054,7 +2119,8 @@ class MainWindow(QMainWindow):
         if (self.playing and self.lighter_play and not c.loupe and not c.enhance
                 and c.effective_layout() != "diff"):
             need = {}
-            for cell in c.compute_cells(*c.size_px()):
+            cells = c.compute_cells(*c.size_px())
+            for cell in cells:
                 if cell.kind == "empty":
                     continue
                 for sl in cell.slots:
@@ -2063,8 +2129,12 @@ class MainWindow(QMainWindow):
                         need[sl] = max(need.get(sl, 0.0), g[3])
             if need:
                 top = max(need.values())
+                area = next(cell.rect for cell in cells if cell.kind != "empty")
                 for i in self.moving():
-                    sc = need.get(i, top)              # hidden ones (single view / flicker) like the visible one
+                    sc = need.get(i)
+                    if sc is None:                     # hidden (single view / flicker): as it will be shown there
+                        g = c.slot_geom(area, i)
+                        sc = g[3] if g else top
                     want[i] = min((st for st in RENDER_STEPS if st >= sc - 1e-6), default=1.0)
         for i, s in enumerate(self.slots):
             if abs(s.render_scale - want[i]) > 1e-6:
@@ -2077,6 +2147,7 @@ class MainWindow(QMainWindow):
         if self.canvas.ref not in act and act:
             self.canvas.ref = act[0]
             self.ref_combo.setCurrentIndex(act[0])
+        self._recount_offsets()
         if self.audio_slot not in act and act and self.audio_slot != -1:
             self.audio_slot = act[0]
             self.audio_combo.setCurrentIndex(act[0])
@@ -2093,6 +2164,7 @@ class MainWindow(QMainWindow):
         self._update_slot_names()
         self._update_side_visible()
         self._update_actions()
+        self._inputs_changed()
 
     def _update_slot_names(self):
         """The file names where the videos are named by letter: the Reference list ("A · Delivery.mkv"; the
@@ -2111,24 +2183,17 @@ class MainWindow(QMainWindow):
 
     def _on_loaded(self, i):
         s = self.slots[i]
+        if s.no_picture():
+            self._on_failed(i, "no video track", "This file has sound but no picture.")
+            return
+        self._session_missing.pop(i, None)  # this video takes the place of one that could not be found
         s.refresh_props()
         self._update_ring_caps()
         self._on_view()                     # zoom read-out for the new picture size
         self._update_actions()
         self.status.showMessage(f"Loaded {os.path.basename(s.path or '')}", 4000)
-        mpvd = s.mpv_info()
-        path = s.path
-        ff = self.ffprobe
-
-        def work():
-            try:
-                info = metadata.gather(path, ff, mpvd)
-            except Exception:  # noqa: BLE001
-                log.exception("metadata")
-                info = metadata.build_from_mpv(path, mpvd)
-            self.infoReady.emit(i, info)
-
-        threading.Thread(target=work, daemon=True).start()
+        self._recount_offsets()
+        self._read_info(i)
         self._update_timeline()
         # bring the new clip to the common position and play state (the other videos are already there)
         d = self.duration()
@@ -2152,10 +2217,29 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2000, self._report_decoders)
         self._apply_pending_session()
 
+    def _read_info(self, i):
+        """Read the details of video i (of the track mpv plays) in the background."""
+        s = self.slots[i]
+        mpvd, path, ff, stream, load_id = s.mpv_info(), s.path, self.ffprobe, s.video_index(), s.load_id
+        self._info_stream[i] = stream
+
+        def work():
+            try:
+                info = metadata.gather(path, ff, mpvd, stream=stream)
+            except Exception:  # noqa: BLE001
+                log.exception("metadata")
+                info = metadata.build_from_mpv(path, mpvd)
+            if info is not None:
+                info.asked = (load_id, stream)  # what it describes: the file may be another, or grown, by now
+            self.infoReady.emit(i, info)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _on_reconfig(self, i):
         s = self.slots[i]
         old = s.dims
         s.refresh_props()
+        self._recount_offsets()
         if s.dims != old:
             self._apply_crop(i)
             self._update_ring_caps()
@@ -2164,13 +2248,13 @@ class MainWindow(QMainWindow):
         self._update_timeline()
         self._apply_pending_session()
 
-    def _on_failed(self, i, err):
+    def _on_failed(self, i, err, why=None):
         if self._closing:
             return
-        path = self.slots[i].path
+        path, load_id, data = self.slots[i].path, self.slots[i].load_id, self._pending_session
         from .filecheck import explain_open_failure
         try:
-            why = explain_open_failure(path)
+            why = why or explain_open_failure(path)
         except Exception:  # noqa: BLE001
             log.debug("open-failure check failed", exc_info=True)
             why = None
@@ -2191,40 +2275,63 @@ class MainWindow(QMainWindow):
             dialogs.message(self, "Could not open video",
                             f"{name}\n\nThis file could not be opened as a video. It may be damaged, or in a format "
                             "VidVsVid cannot play.", details=f"{path}\n{err}", kind="warning")
+        if self._closing or self.slots[i].load_id != load_id:
+            return                              # another video was opened (or closed) here while the message was up
         self.clear_slot(i, keep_session=True)
-        data = self._pending_session
-        if data and i < len(data.get("files") or []) and data["files"][i]:
+        if data and data is self._pending_session and i < len(data.get("files") or []) and data["files"][i]:
+            self._keep_missing(i, data)
             data["files"][i] = None             # the session stops waiting for this video and restores the rest
             if self.loaded():
                 self._apply_pending_session()
             else:
                 self._pending_session = None
 
-    def _resync_offsets(self):
-        """Offsets are frame counts at the reference frame rate – recompute their seconds (the rate may only be
-        known once the reference has loaded)."""
-        fps = self.ref_fps()
-        for k in range(3):
-            self._take_offset(k, fps)
+    def _keep_missing(self, i, data):
+        """Remember a session's video that cannot be opened now, so saving the session does not drop it."""
+        self._session_missing[i] = {"path": data["files"][i], "beside": (data.get("beside") or [None] * 3)[i],
+                                    "offset": dict((data.get("offsets") or [{}] * 3)[i])}
 
-    def _take_offset(self, k, fps):
-        """Slot k's time offset in seconds from its frame box (frames at the reference rate `fps`). Frames
-        cached at another offset are dropped."""
-        s = self.slots[k]
-        new_t = self.off_t[k].value() / fps
-        if abs(new_t - s.offset_t) > 1e-9:
-            s.ring_drop()
-        s.offset_t = new_t
+    def _own_ref_fps(self):
+        """The frame rate of the reference video itself (0 while it is still loading)."""
+        r = self.canvas.ref_slot()
+        return self.slots[r].fps or (self.infos[r].fps if self.infos[r] else 0) or 0.0
+
+    def _offset_rate(self):
+        """Frames a second the time boxes count in: the reference's rate. While a new reference is still loading
+        they go on counting in the old one's frames."""
+        return self._own_ref_fps() or self._offset_fps or self.ref_fps()
+
+    def _recount_offsets(self):
+        """Offsets are counted in frames of the reference. When its frame rate turns out to be another one (another
+        reference, or the old one closed or replaced) their timing is kept and the boxes are counted again, once.
+        Before any rate was known the boxes were counted at a guess: then they stay and the seconds follow."""
+        fps, old = self._own_ref_fps(), self._offset_fps
+        if not fps or not self.loaded() or abs(fps - old) <= 1e-6:
+            return
+        self._offset_fps = fps
+        for k in range(3):
+            s = self.slots[k]
+            s.ring_drop()                         # cached frames are numbered in the old reference's frames
+            t = int(round(s.offset_t * fps)) if old else self.off_t[k].value()
+            self._set_offsets_silently(k, t, self.off_x[k].value(), self.off_y[k].value())
+        if old and self._pending_session is None:
+            for m in self._session_missing.values():
+                m["offset"]["t"] = int(round(m["offset"].get("t", 0) * fps / old))
 
     def _on_info(self, i, info):
         s = self.slots[i]
-        if s.path != info.path:
+        load_id, stream = getattr(info, "asked", (s.load_id, self._info_stream.get(i)))
+        if s.path != info.path or load_id != s.load_id:
+            return
+        now = s.video_index()
+        if now != stream:
+            if now != self._info_stream.get(i):
+                self._read_info(i)          # mpv settled on another video track than the one just described
             return
         self.infos[i] = info
         if info.fps and not s.fps:
             s.fps = info.fps
-        if i == self.canvas.ref_slot():
-            self._resync_offsets()
+        self._recount_offsets()
         if info.duration and not s.duration:
             s.duration = info.duration
         self._refresh_meta()
@@ -2436,16 +2543,23 @@ class MainWindow(QMainWindow):
     def _session_data(self):
         c = self.canvas
         files = [s.path if s.has_media else None for s in self.slots]
+        offsets = [{"t": self.off_t[i].value(), "x": self.off_x[i].value(), "y": self.off_y[i].value()}
+                   for i in range(3)]
+        ref = c.ref
+        for i, m in self._session_missing.items():      # videos the session has that could not be opened
+            if files[i] is None:
+                files[i], offsets[i] = m["path"], dict(m["offset"])
+                if i == self._session_ref:
+                    ref = i
         return {
             "files": files,
-            "offsets": [{"t": self.off_t[i].value(), "x": self.off_x[i].value(), "y": self.off_y[i].value()}
-                        for i in range(3)],
+            "offsets": offsets,
             "time": self.t, "in": self.in_t, "out": self.out_t, "loop": self.loop,
             "layout": self._flicker_prev if self.flicker_btn.isChecked() and self._flicker_prev else c.layout_mode,
-            "single": c.single, "ref": c.ref, "zoom": c.zoom, "cx": c.cx, "cy": c.cy,
+            "single": c.single, "ref": ref, "zoom": c.zoom, "cx": c.cx, "cy": c.cy,
             "wipe": list(c.wipe), "wipe_orient": c.wipe_orient, "filter": c.filter, "channel": c.channel,
             "enhance": c.enhance, "enh_slider": self.enh_slider.value(), "ignore_bars": self.bars_btn.isChecked(),
-            "roi": list(c.roi) if c.roi else None,
+            "roi": list(c.roi) if c.roi else self._session_roi,
             "diff": {"style": c.diff_style, "gain_slider": self.gain_slider.value(), "thresh": c.diff_thresh},
             "audio": self.audio_slot, "grid": c.grid,
         }
@@ -2453,6 +2567,9 @@ class MainWindow(QMainWindow):
     def save_session(self, ask=False):
         if not self.loaded():
             self.status.showMessage("Open some videos first.", 4000)
+            return
+        if self._pending_session is not None:          # half of it would be written over the whole
+            self.status.showMessage("The session is still opening. Wait a moment, then save it.", 4000)
             return
         path = self.session_path
         if ask or not path:
@@ -2465,7 +2582,9 @@ class MainWindow(QMainWindow):
             if not path.lower().endswith(session.SESSION_EXT):
                 path += session.SESSION_EXT
         try:
-            session.save(path, self._session_data())
+            session.save(path, self._session_data(), keep=self._session_keep,
+                         beside={i: m["beside"] for i, m in self._session_missing.items()
+                                 if not self.slots[i].has_media})
         except OSError as e:
             dialogs.message(self, "Could not save the session",
                             "The session could not be saved. Check that you can save files in that folder, or "
@@ -2504,11 +2623,16 @@ class MainWindow(QMainWindow):
                             "place:\n\n" + "\n".join(missing), kind="warning")
         self.close_all()
         self.session_path = path
+        self._session_keep = data.get("keep")
+        self._session_roi = None if util.PRO_TOOLS else data.get("roi")
         self.settings.setValue("recent_sessions",
                                session.push_recent(self.settings.value("recent_sessions", [], type=list), path,
                                                    self.recent_limit.value()))
         self.setWindowTitle(f"VidVsVid {APP_VERSION} – {os.path.basename(path)}")
         self._pending_session = data
+        for i, p in enumerate(data["files"]):
+            if p and not os.path.isfile(p):
+                self._keep_missing(i, data)
         self.t = float(data.get("time", 0.0) or 0.0)
         # view options that do not depend on the videos
         c = self.canvas
@@ -2546,12 +2670,13 @@ class MainWindow(QMainWindow):
         want = [i for i, p in enumerate(data["files"]) if p and os.path.isfile(p)]
         if any(not self.slots[i].has_media or not self.slots[i].dims for i in want):
             return
-        self._pending_session = None
         c = self.canvas
         # the reference first: offsets are counted in its frames, and changing it re-counts them
         ref = int(data.get("ref", 0))
         if ref in self.loaded():
             self.ref_combo.setCurrentIndex(ref)
+        self._session_ref = ref if ref in self._session_missing else None
+        self._pending_session = None
         for i, o in enumerate(data.get("offsets", [])[:3]):
             if self.slots[i].has_media:
                 self.off_t[i].setValue(int(o.get("t", 0)))
@@ -2609,6 +2734,7 @@ class MainWindow(QMainWindow):
             if s.duration and abs((s.duration - s.offset_t) - d) > 0.05:
                 marks.append((s.duration - s.offset_t, theme.SLOT_COLORS[i]))
         self.timeline.set_marks(marks)
+        self.graph.set_offsets({i: self.slots[i].offset_t for i in self.loaded()})
         self._update_time_label()
 
     def _update_time_label(self):
@@ -3099,13 +3225,21 @@ class MainWindow(QMainWindow):
         s = self.slots[i]
         if not s.has_media or s.held:
             return
+        # stepping back keeps mpv on other frames than the one shown: hold the one shown, and take mpv there
+        filling, key, at = self._bf is not None, s.view_key, s.view_t
         self._bf_cancel()
         s.held = True
+        s.expect = None
+        if filling:
+            if key is None or not s.show_cached(key, at):
+                at = self._target(s, self.t)
+            s.show_time(at)
+            self.seek_all(self.t)                  # the others go back to the frame they show
         if s.render_scale < 1.0:
             s.render_scale = 1.0              # a held picture is looked at: full resolution
             s.dirty = True
         s.set_pause(True)
-        tp = s.exact_time_pos()
+        tp = at if filling else s.exact_time_pos()
         s.hold_tc = fmt_tc(tp, s.fps or self.ref_fps()) if tp is not None else ""
         if self.playing and not self.moving():
             self._pause_aligned()
@@ -3123,8 +3257,9 @@ class MainWindow(QMainWindow):
         self._bf_cancel()
         s.held = False
         s.hold_tc = ""
-        fps = self.ref_fps()
+        fps = self._offset_rate()
         tp = s.exact_time_pos()
+        s.clear_view()
         if tp is not None and s.has_media:
             frames = int(round((tp - self.t) * fps))
             self._set_offsets_silently(i, frames, self.off_x[i].value(), self.off_y[i].value())
@@ -3229,6 +3364,12 @@ class MainWindow(QMainWindow):
         if not self.playing:
             return
         master = self._master()
+        if master is not self._tick_master:
+            if self._tick_master is not None:           # the others follow another video now: the one that was
+                for i in self.moving():                 # being nudged back into step may be the new leader
+                    self.slots[i].set_speed(self.speed)
+                self._last_trim.clear()
+            self._tick_master = master
         mt = master.time_pos() if master is not None else None
         if mt is not None and not master.eof():
             self.t = max(0.0, mt - master.offset_t)
@@ -3586,9 +3727,8 @@ class MainWindow(QMainWindow):
         self.canvas.update()
 
     def _on_offsets(self, i):
-        s = self.slots[i]
-        self._take_offset(i, self.ref_fps())
-        s.offset_px = (self.off_x[i].value(), self.off_y[i].value())
+        self._put_offset(i, self.off_t[i].value() / self._offset_rate(),
+                         (self.off_x[i].value(), self.off_y[i].value()))
         self._update_timeline()
         if self.loaded():
             self.seek_all(self.t)
@@ -3596,6 +3736,8 @@ class MainWindow(QMainWindow):
         self.canvas.refresh_hover_pixels()
 
     def _reset_offsets(self):
+        stopped = self._stop_align_for_change(always=True)     # also when there is nothing to reset yet
+        self._bars_waiting = [w for w in self._bars_waiting if w[0] != self.auto_align]
         for i in range(3):
             self._set_offsets_silently(i)        # one seek afterwards instead of nine
         self._update_timeline()
@@ -3603,21 +3745,16 @@ class MainWindow(QMainWindow):
             self.seek_all(self.t)
         self.canvas.update()
         self.canvas.refresh_hover_pixels()
-        self.align_status.setText("")
+        if not stopped:
+            self.align_status.setText("")
 
     def _on_ref(self, i):
-        old_fps = self.ref_fps()
+        self._offset_fps = self._offset_fps or self._own_ref_fps()
         self.canvas.ref = i
-        new_fps = self.ref_fps()
-        if abs(new_fps - old_fps) > 1e-6:
-            # offsets are counted in frames of the reference: keep their timing, re-count them at the new frame rate
-            for sl in self.slots:
-                sl.ring_drop()                    # cached frames are numbered in the old reference's frames
-            for k in range(3):
-                s = self.slots[k]
-                self._set_offsets_silently(k, int(round(s.offset_t * new_fps)), self.off_x[k].value(),
-                                           self.off_y[k].value())
-            self._update_timeline()
+        self._session_ref = None                  # the user's own choice (or the only one left) from now on
+        self._stop_align_for_change()
+        self._recount_offsets()
+        self._update_timeline()
         self._push_fps()
         self._check_measure_stale()
         self.canvas.update()
@@ -3711,8 +3848,8 @@ class MainWindow(QMainWindow):
                 at = fmt_tc(self.t, self.ref_fps())
             else:
                 rounds, exact = self._bar_rounds(i), s.duration < BAR_EXACT_BELOW
-            ff, path, thresh = self.ffmpeg, s.path, analysis.BAR_THRESHOLD
-            self._start_job(name, lambda job: jobs.clip_bars(job, ff, path, rounds, thresh, exact),
+            ff, path, thresh, stream = self.ffmpeg, s.path, analysis.BAR_THRESHOLD, s.video_index()
+            self._start_job(name, lambda job: jobs.clip_bars(job, ff, path, rounds, thresh, exact, stream=stream),
                             done=lambda res, i=i, path=path, at=at: self._on_clip_bars(i, path, res, at),
                             failed=lambda _msg, i=i, path=path, at=at: self._on_clip_bars(i, path, None, at))
         self._update_bars_labels()
@@ -3841,7 +3978,14 @@ class MainWindow(QMainWindow):
         s.crop_detected = disp if cc else None
         if cc and not disp:
             s.crop_detected = (0, 0) + tuple(s.dims) if s.dims else None
-        s.crop = disp if (self.bars_btn.isChecked() and disp) else None
+        crop = disp if (self.bars_btn.isChecked() and disp) else None
+        shown, s.crop = s.crop != crop, crop
+        area = self._bars_coded(i)
+        if area != self._areas[i]:                 # what is compared (the score always leaves the bars out)
+            self._areas[i] = area
+            self._inputs_changed((i,))
+        elif shown:
+            self._stop_align_for_change()
         self._update_bars_labels()
         self.canvas.update()
         self.canvas.viewChanged.emit()
@@ -3874,8 +4018,13 @@ class MainWindow(QMainWindow):
         s = self.slots[i]
         if not (self.ffprobe and s.has_media):
             return
-        path, fp = s.path, self.ffprobe
-        self._start_job(f"packets{i}", lambda job: jobs.packets(job, fp, path),
+        path, fp, stream = s.path, self.ffprobe, s.video_index()
+        stamp = scoring.file_stamp(path)            # a file still growing is read again when it is scored
+
+        def work(job):
+            res = jobs.packets(job, fp, path, stream=stream)         # (nothing when there are no video packets)
+            return {**res, "stamp": stamp} if isinstance(res, dict) else None
+        self._start_job(f"packets{i}", work,
                         done=lambda res, i=i, path=path: self._on_packets(i, path, res))
 
     def _on_packets(self, i, path, res):
@@ -3932,10 +4081,10 @@ class MainWindow(QMainWindow):
             self.hdr_pending[i] = key
             path, ff, fps, tr, mat = s.path, self.ffmpeg, s.fps, info.transfer, info.matrix
             w, h = s.coded
-            gpu = self._gpu(i)
+            gpu, full, stream = self._gpu(i), bool(getattr(info, "full_range", False)), s.video_index()
 
-            def work(job, path=path, tp=tp, fps=fps, tr=tr, mat=mat, w=w, h=h, gpu=gpu):
-                raw = jobs.grab_hdr_frame(job, ff, path, tp, fps, tr, mat, gpu=gpu)
+            def work(job, path=path, tp=tp, fps=fps, tr=tr, mat=mat, w=w, h=h, gpu=gpu, full=full, stream=stream):
+                raw = jobs.grab_hdr_frame(job, ff, path, tp, fps, tr, mat, gpu=gpu, full_range=full, stream=stream)
                 return jobs.decode_hdr_planes(raw, w, h, tr)
 
             self._start_job(f"hdr{i}", work, done=lambda arr, i=i, key=key, path=path: self._on_hdr(i, key, path, arr),
@@ -4017,6 +4166,7 @@ class MainWindow(QMainWindow):
             r = m.addAction("Clear measure region\tEsc", self.clear_roi)
             r.setEnabled(self.canvas.roi is not None)
         m.exec(gpos)
+        m.deleteLater()                      # a new one each time
 
     def clear_roi(self):
         self.canvas.roi = None
@@ -4187,10 +4337,10 @@ class MainWindow(QMainWindow):
         dx = (rs.offset_px[0] - ts.offset_px[0] * rw / tw) * sx
         dy = (rs.offset_px[1] - ts.offset_px[1] * rh / th) * sy
         rdesc = {"path": rs.path, "start": start_t + rs.offset_t, "dur": dur, "crop": rcrop, "size": rsize, "fps": F,
-                 "deep": bool(ri and ri.deep), "gpu": self._gpu(ref)}
+                 "deep": bool(ri and ri.deep), "gpu": self._gpu(ref), "stream": rs.video_index()}
         tdesc = {"path": ts.path, "start": start_t + ts.offset_t, "dur": dur, "crop": tcrop, "size": tsize,
                  "fps": ts.fps or (ti.fps if ti else F), "deep": bool(ti and ti.deep), "shift": (dx, dy),
-                 "gpu": self._gpu(i)}
+                 "gpu": self._gpu(i), "stream": ts.video_index()}
         if dur is None:
             dur_eff = min(max(0.0, rs.duration - rdesc["start"]), max(0.0, ts.duration - tdesc["start"]))
         else:
@@ -4398,11 +4548,13 @@ class MainWindow(QMainWindow):
             s = self.slots[i]
             crop = self._bars_coded(i)          # bars are never picture quality – always measured without them
             size = (crop[2], crop[3]) if crop else tuple(s.coded or s.dims)
-            info = self.infos.get(i)
+            info = self.infos.get(i) or metadata.build_from_mpv(s.path, s.mpv_info())    # (still being read)
             # "size" is what the file stores; "shape" is that picture as it is shown (stretched pixels made square)
             plan[i] = {"path": s.path, "off": s.offset_t, "fps": s.fps or 25.0, "crop": crop, "size": size,
                        "shape": shown_size(size, s.coded, s.dims),
                        "dur": s.duration, "packets": self.packets.get(i), "gpu": self._gpu(i),
+                       "stream": s.video_index(),
+                       "at": tuple(o / max(1, d) for o, d in zip(s.offset_px, s.active_dims or (1, 1))),
                        "hdr": bool(info and (info.transfer or getattr(info, "hdr", False)))}
         names = {i: theme.SLOT_NAMES[i] for i in act}
 
@@ -4416,148 +4568,7 @@ class MainWindow(QMainWindow):
                         progress=self._on_score_progress).slots = set(act)
         self._update_actions()
 
-    @staticmethod
-    def _score_work(job, ff, fp, plan, names, n_points, tc_fps=None):
-        """tc_fps: the frame rate timeline times are written at in the notes (the reference's)."""
-        from concurrent.futures import ThreadPoolExecutor
-        slots = sorted(plan)
-        notes = []
-        tc_fps = tc_fps or plan[slots[0]]["fps"] or 25.0
-        # 1. which part of the timeline really has data in every version (unfinished downloads stop early / have holes)
-        spans_tl = []
-        for i in slots:
-            pk = plan[i]["packets"]
-            if pk is None and fp:
-                job.report(0.01, f"reading {names[i]}")
-                pk = jobs.packets(job, fp, plan[i]["path"])
-                plan[i]["packets"] = pk
-            sp = jobs.usable_spans(pk) or [(0.0, plan[i]["dur"] or 0.0)]
-            dur = plan[i]["dur"] or 0
-            data_end = sp[-1][1]
-            if dur and data_end < dur - 2.0:
-                notes.append(f"{names[i]}: data ends at {fmt_tc(data_end, plan[i]['fps'])} of "
-                             f"{fmt_tc(dur, plan[i]['fps'])} (unfinished file)")
-            if len(sp) > 1:
-                notes.append(f"{names[i]}: {len(sp) - 1} gap(s) without data were skipped")
-            off = plan[i]["off"]
-            spans_tl.append([(a - off, b - off) for a, b in sp])
-        common = [(0.0, float("inf"))]
-        for sp in spans_tl:
-            nxt = []
-            for a, b in common:
-                for c, d in sp:
-                    lo, hi = max(a, c), min(b, d)
-                    if hi - lo > 0.2:
-                        nxt.append((lo, hi))
-            common = nxt
-        common = [(max(0.0, a), b) for a, b in common if b > max(0.0, a) + 0.2]
-        if not common:
-            raise RuntimeError("The versions have no part in common – check the time offsets in Tune.")
-        # 2. sample points spread over the usable parts (keep a little away from the edges of each part)
-        inner = [(a + min(0.3, (b - a) * 0.1), b - min(0.3, (b - a) * 0.1)) for a, b in common]
-        total = sum(b - a for a, b in inner)
-        points = []
-        for k in range(n_points):
-            pos = (k + 0.5) / n_points * total
-            for a, b in inner:
-                if pos <= b - a:
-                    points.append(a + pos)
-                    break
-                pos -= b - a
-        # frames are read and measured at the shape they are shown at (stretched pixels made square), so an HDV or
-        # DVD master is not called "framed differently" and its detail counts at the width the viewer sees
-        shape = {i: tuple(plan[i].get("shape") or plan[i]["size"]) for i in slots}
-        wmax = max(shape[i][0] for i in slots)
-        per_point = []
-        skipped = {}
-        pool = ThreadPoolExecutor(max_workers=min(3, len(slots)))
-        try:
-            for k, t in enumerate(points):
-                job.report(0.03 + 0.95 * k / len(points), f"point {k + 1} of {len(points)}  ({fmt_tc(t, tc_fps)})")
-                futs = {i: pool.submit(jobs.sample_luma, job, ff, plan[i]["path"], t + plan[i]["off"],
-                                       plan[i]["fps"], plan[i]["crop"], plan[i]["size"], 2, plan[i]["gpu"],
-                                       shape[i])
-                        for i in slots}
-                got, bad = {}, None
-                for i in slots:                  # every read is waited for: none is left running into the next point
-                    frames, problem = futs[i].result()
-                    if (problem or not frames) and bad is None:
-                        bad = (i, problem or "no frame")
-                    got[i] = frames
-                job.check()
-                if bad:
-                    skipped[bad[0]] = skipped.get(bad[0], 0) + 1
-                    continue
-                # both decoded frames go in together: detail is what they share, so grain does not count
-                mets = {i: pool.submit(lambda fr, sc: [quality.point_meters(fr, sc)], got[i],
-                                       shape[i][0] / wmax) for i in slots}
-                entry = {"t": t, "thumb": {i: quality.thumb(got[i][0]) for i in slots},
-                         "meters": {i: mets[i].result() for i in slots}}
-                per_point.append(entry)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-        for i, n in skipped.items():
-            notes.append(f"{names[i]}: {n} point(s) skipped – damaged or missing data")
-        # 3. drop points where the versions do not show the same picture (damage, freeze, misalignment)
-        aspects = {i: shape[i][0] / shape[i][1] for i in slots}
-        same_framing = max(aspects.values()) / min(aspects.values()) < 1.03
-        if len(slots) > 1 and not same_framing:
-            notes.append("The versions are framed differently (" +
-                         ", ".join(f"{names[i]} {aspects[i]:.2f}:1" for i in slots) +
-                         ") – each was measured on what it shows; the picture-match check was skipped")
-        if len(slots) > 1 and per_point and same_framing:
-            r0 = slots[0]
-            diffs = np.array([max(float(np.mean(np.abs(e["thumb"][i] - e["thumb"][r0]))) for i in slots[1:])
-                              for e in per_point])
-            med = float(np.median(diffs))
-            if med > 0.35:
-                notes.append("The versions do not seem to line up in time – run Auto-align (Tune) for a fairer "
-                             "result.")
-            else:
-                limit = max(0.35, med * 4)
-                keep = [e for e, d in zip(per_point, diffs) if d <= limit]
-                if len(keep) < len(per_point):
-                    notes.append(f"{len(per_point) - len(keep)} point(s) left out – the versions showed different "
-                                 f"pictures there (damage or a cut)")
-                per_point = keep
-        if not per_point:
-            raise RuntimeError("No usable frames were found – the files may be damaged where they overlap.")
-        # 4. pool, score, verdict
-        pooled = {i: quality.pool_version([fr for e in per_point for fr in e["meters"][i]]) for i in slots}
-        scores = quality.score(pooled)
-        best = max(scores, key=lambda i: scores[i]["score"])
-        rows = {k: {} for k in ("detail", "block", "band", "ring", "noise", "bpp", "res", "size")}
-        lo, hi = min(a for a, _b in common), max(b for _a, b in common)
-        for i in slots:
-            rows["detail"][i] = scores[i]["detail_rel"]
-            for key, mx in (("block", quality.MAX_BLOCK), ("band", quality.MAX_BAND), ("ring", quality.MAX_RING)):
-                rows[key][i] = scores[i]["parts"][key] / mx
-            rows["noise"][i] = pooled[i]["noise"]
-            w, h = plan[i]["size"]
-            rows["res"][i] = quality.size_name(w, h)    # "Full HD", "4K" …: a few pixels' difference is no news
-            rows["size"][i] = (w, h)                    # the exact size, for the row's tooltip
-            pk = plan[i]["packets"]
-            if pk is not None and len(pk["t"]):
-                off = plan[i]["off"]
-                secs, bits = 0.0, 0.0
-                for a, b in common:
-                    m = (pk["t"] >= a + off) & (pk["t"] < b + off)
-                    bits += float(pk["size"][m].sum()) * 8
-                    secs += b - a
-                if secs > 0:
-                    rows["bpp"][i] = bits / secs / (w * h * plan[i]["fps"])
-        verdict = quality.verdict(pooled, scores, names) if len(slots) > 1 else \
-            "Open another version to see which one looks better."
-        # under the result: only what went wrong while measuring (`notes`), nothing when all went well. How it
-        # was measured goes to the log.
-        nf = sum(len(e["meters"][slots[0]]) for e in per_point)
-        measured = (f"{nf} frames per version at {len(per_point)} points between {fmt_tc(lo, tc_fps)} and "
-                    f"{fmt_tc(min(hi, 1e9), tc_fps)}")
-        bars = [f"{names[i]}: black bars left out ({plan[i]['crop'][2]}×{plan[i]['crop'][3]} picture measured)"
-                for i in slots if plan[i]["crop"]]
-        notes = hdr_mix_note(plan, names) + notes
-        return {"slots": slots, "scores": scores, "pooled": pooled, "best": best, "rows": rows,
-                "verdict": verdict, "note": "  ·  ".join(notes), "measured": "; ".join([measured] + bars)}
+    _score_work = staticmethod(scoring.score_work)
 
     def _on_score_progress(self, frac, text):
         if self.score_progress.maximum() == 0:      # real progress: the moving stripe becomes a bar
@@ -4586,8 +4597,22 @@ class MainWindow(QMainWindow):
         self.score_status.setText("")
         self.score_view.set_result(res)
         self._update_score_intro()
-        log.info("quality score: %s (%s)", {theme.SLOT_NAMES[i]: round(v["score"], 1)
+        log.info("quality score: %s (%s)", {theme.SLOT_NAMES[i]: round(v["score"], 1) if v["score"] == v["score"] else None
                                             for i, v in res["scores"].items()}, res.get("measured", ""))
+
+    def _score_stale(self):
+        """An offset, the black bars or the set of videos changed: a score measured before that says nothing about
+        what is on screen now. A finished one is cleared and a running one stopped (one still waiting for the
+        black bars has not read anything yet and goes on)."""
+        running = "score" in self.active_jobs
+        if not running and not self.score_view.res:
+            return
+        if running:
+            self._cancel_job("score")
+            self._end_score_ui()
+        self.score_view.set_result(None)
+        self._update_score_intro()
+        self.score_status.setText("The videos or their offsets changed. Press Score videos for a new score.")
 
     def _on_score_failed(self, msg):
         self._end_score_ui()
@@ -4616,6 +4641,7 @@ class MainWindow(QMainWindow):
         if self.playing:
             self._pause_aligned()
         self._align_busy = True
+        self._align_from = self._align_basis()
         self.align_btn.setEnabled(False)
         self.align_cancel.setEnabled(True)
         self.align_progress.setValue(0)
@@ -4642,28 +4668,31 @@ class MainWindow(QMainWindow):
             t_crop, t_size = self._picture_area(i)
             t_shape = shown_size(t_size, s.coded, s.dims)      # framing is compared as shown (stretched pixels)
             same_frame = abs(t_shape[0] / t_shape[1] - r_shape[0] / r_shape[1]) <= 0.01 * r_shape[0] / r_shape[1]
-            plan.append((i, s.path, s.offset_t, s.fps or F, t_crop, same_frame, self._gpu(i)))
-        rplan = (rs.path, rs.offset_t, rs.duration, r_crop, r_size, self._gpu(ref))
+            plan.append((i, s.path, s.offset_t, s.fps or F, t_crop, same_frame, self._gpu(i), s.video_index()))
+        rplan = (rs.path, rs.offset_t, rs.duration, r_crop, r_size, self._gpu(ref), rs.video_index())
         self.align_status.setText("Matching the motion of the clips…")
 
         def work(job):
             res = {}
-            p_r, off_r, dur_r, crop_r, size_r, gpu_r = rplan
+            p_r, off_r, dur_r, crop_r, size_r, gpu_r, st_r = rplan
             Sr = max(0.0, min(tc + off_r - D / 2, max(0.0, (dur_r or D) - D)))
             job.report(0.05, "reference")
-            th_r = jobs.thumbnails(job, ff, p_r, Sr, D, F, crop_r, gpu=gpu_r)
+            th_r = jobs.thumbnails(job, ff, p_r, Sr, D, F, crop_r, gpu=gpu_r, stream=st_r)
             # the reference frame for the position match (exactly the frame on screen)
-            fr = jobs.gray_frame(job, ff, p_r, tc + off_r, F, crop_r, size_r, gpu=gpu_r)
-            for k, (i, p, off, fps_t, crop_t, same_frame, gpu_t) in enumerate(plan):
+            fr = jobs.gray_frame(job, ff, p_r, tc + off_r, F, crop_r, size_r, gpu=gpu_r, stream=st_r)
+            for k, (i, p, off, fps_t, crop_t, same_frame, gpu_t, st_t) in enumerate(plan):
                 job.report(0.2 + 0.8 * k / max(1, len(plan)), theme.SLOT_NAMES[i])
                 St = max(0.0, Sr - off_r + off - K)
-                th_t = jobs.thumbnails(job, ff, p, St, D + 2 * K, F, crop_t, gpu=gpu_t)
-                lag, conf, _cost = analysis.best_time_lag(th_r, th_t, int(len(th_t)))
+                th_t = jobs.thumbnails(job, ff, p, St, D + 2 * K, F, crop_t, gpu=gpu_t, stream=st_t)
+                # the lags that move the clip at most K seconds from where it is now (lag 0 moves it by `zero`)
+                zero = off_r + St - Sr - off
+                allowed = (math.ceil((-K - zero) * F - 1e-6), math.floor((K - zero) * F + 1e-6))
+                lag, conf, _cost = analysis.best_time_lag(th_r, th_t, int(len(th_t)), allowed=allowed)
                 delta = (St - Sr) + lag / F            # test content time − reference content time
                 new_off = off_r + delta if conf >= 0.12 else off
                 shift = None
                 if same_frame:
-                    ft = jobs.gray_frame(job, ff, p, tc + new_off, fps_t, crop_t, size_r, gpu=gpu_t)
+                    ft = jobs.gray_frame(job, ff, p, tc + new_off, fps_t, crop_t, size_r, gpu=gpu_t, stream=st_t)
                     shift = analysis.phase_shift(fr, ft)
                 res[i] = (off_r + delta, conf, shift, same_frame, size_r)
             return res
@@ -4690,7 +4719,14 @@ class MainWindow(QMainWindow):
         self.align_status.setText("Cancelled.")
 
     def _on_align_done(self, res):
-        fps = self.ref_fps()
+        self._align_writing = True              # its own offsets are no reason to stop
+        try:
+            self._enter_alignment(res)
+        finally:
+            self._align_writing = False
+
+    def _enter_alignment(self, res):
+        fps = self._offset_rate()
         ref = self.canvas.ref_slot()
         rs = self.slots[ref]
         notes = []
@@ -4735,6 +4771,13 @@ class MainWindow(QMainWindow):
     def _align_space(self):
         if not self._align_busy:            # cancelled (or nothing started) while this waited for its turn
             return
+        self._align_writing = True
+        try:
+            self._match_position()
+        finally:
+            self._align_writing = False
+
+    def _match_position(self):
         act = self.loaded()
         ref = self.canvas.ref_slot()
         notes = list(self._align_notes)
@@ -4765,6 +4808,7 @@ class MainWindow(QMainWindow):
         frames = self.canvas.capture(act, size=(W, H), filt=1)   # raw: no pixel shifts applied
         if ref not in frames:
             self._end_align_ui()
+            self.align_status.setText("Could not read the picture, so nothing was aligned. Try again.")
             return
         ry = analysis.luma709(frames[ref])
         for i in act:
@@ -4829,12 +4873,15 @@ class MainWindow(QMainWindow):
             return
 
         def work(_job):
-            if not img.save(path):
-                raise OSError(f"could not write {path}")
-            return path
+            return util.write_whole(path, lambda tmp: self._write_image(img, tmp))
         self._save_in_background("Saving the comparison image…", work,
                                  done=lambda p: self.status.showMessage(f"Saved {p}", 5000),
                                  failed=lambda _msg: self._save_failed([path]))
+
+    @staticmethod
+    def _write_image(img, path):
+        if not img.save(path):
+            raise OSError(f"could not write {path}")
 
     def copy_view(self):
         QGuiApplication.clipboard().setPixmap(self._grab())
@@ -4855,7 +4902,7 @@ class MainWindow(QMainWindow):
         tc = fmt_tc(self.t, self.ref_fps()).replace(":", "-")
         todo = []                             # (array of its own, file): the worker never sees the capture's memory
         for i, arr in frames.items():
-            stem = os.path.splitext(os.path.basename(self.slots[i].path or "video"))[0]
+            stem = os.path.splitext(os.path.basename(self.slots[i].path or "video"))[0][:200]   # room for the rest
             todo.append((np.array(arr, copy=True, order="C"),
                          os.path.join(folder, f"{theme.SLOT_NAMES[i]}_{stem}_{tc}.png")))
 
@@ -4864,7 +4911,10 @@ class MainWindow(QMainWindow):
             for arr, out in todo:
                 h, w = arr.shape[:2]
                 img = QImage(arr.data, w, h, w * 8, QImage.Format_RGBA64)    # lives only while arr does
-                if not img.save(out):
+                try:                          # never over an earlier picture: that one's name gets a number
+                    util.write_whole(out, lambda tmp, img=img: self._write_image(img, tmp), replace=False)
+                except OSError as e:
+                    log.warning("could not write %s: %s", out, e)
                     failed.append(out)
                 del img
             return failed

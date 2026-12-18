@@ -139,6 +139,8 @@ def test_quiet_run_never_takes_the_foreground(media, tmp_path):
     result = json.loads((out / "result.json").read_text(encoding="utf-8"))
     assert result["errors"] == [], result
     assert result["quiet"] is True
+    assert result["opacity"] == 1.0                   # a real, visible window …
+    assert result["in_front_of"] == []                # … behind every other program's window
     assert result["loaded"][:2] == [True, True], result
     assert "main.png" in result["shots"]
 

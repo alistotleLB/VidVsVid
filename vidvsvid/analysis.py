@@ -92,7 +92,7 @@ def ssim_luma(a, b, k=7):
 
 def immerkaer(y):
     """Immerkær's noise kernel over the interior of a float plane (h-2, w-2). The noise std-dev is
-    IMMERKAER_SCALE * mean(|result|) over the pixels that count (used here and by quality.tile_meters)."""
+    IMMERKAER_SCALE * mean(|result|) over the pixels that count (used here and by quality.problems)."""
     return (y[:-2, :-2] - 2 * y[:-2, 1:-1] + y[:-2, 2:]
             - 2 * y[1:-1, :-2] + 4 * y[1:-1, 1:-1] - 2 * y[1:-1, 2:]
             + y[2:, :-2] - 2 * y[2:, 1:-1] + y[2:, 2:])
@@ -102,7 +102,7 @@ IMMERKAER_SCALE = math.sqrt(math.pi / 2) / 6.0
 
 
 def laplacian(y):
-    """4-neighbour Laplacian over the interior of a float plane (h-2, w-2) (also quality._grad_lap)."""
+    """4-neighbour Laplacian over the interior of a float plane (h-2, w-2)."""
     return y[1:-1, :-2] + y[1:-1, 2:] + y[:-2, 1:-1] + y[2:, 1:-1] - 4 * y[1:-1, 1:-1]
 
 
@@ -122,11 +122,12 @@ def detail_energy(y):
 
 def compare_frames(ref_rgba, test_rgba):
     """Objective numbers for one test frame against the reference (HxWx4 uint16 or uint8, same size)."""
+    identical = np.array_equal(ref_rgba[..., :3], test_rgba[..., :3])     # every stored value, not "close enough"
     r = to_float255(ref_rgba)
     t = to_float255(test_rgba)
     diff = np.abs(r - t)
     mse = float(np.mean(diff.astype(np.float64) ** 2))
-    psnr = 99.0 if mse < 1e-10 else 10 * math.log10(255 ** 2 / mse)
+    psnr = 99.0 if identical else 10 * math.log10(255 ** 2 / max(mse, 1e-12))
     yr = r[..., 0] * 0.2126 + r[..., 1] * 0.7152 + r[..., 2] * 0.0722
     yt = t[..., 0] * 0.2126 + t[..., 1] * 0.7152 + t[..., 2] * 0.0722
     mse_y = float(np.mean((yr - yt).astype(np.float64) ** 2))
@@ -134,7 +135,7 @@ def compare_frames(ref_rgba, test_rgba):
     dmax = diff.max(axis=2)
     dr, dt = detail_energy(yr), detail_energy(yt)
     return {
-        "psnr": psnr, "psnr_y": psnr_y, "ssim": ssim_luma(yr, yt),
+        "identical": bool(identical), "psnr": psnr, "psnr_y": psnr_y, "ssim": ssim_luma(yr, yt),
         "mean_abs": float(diff.mean()), "max_abs": float(diff.max()),
         "pct_diff": float((dmax >= 0.25).mean() * 100), "pct_gt2": float((dmax > 2).mean() * 100),
         "pct_gt8": float((dmax > 8).mean() * 100),
@@ -200,11 +201,27 @@ def clamp01(v):
     return 0.0 if v < 0 else 1.0 if v > 1 else v
 
 
-def best_time_lag(ref_frames, test_frames, max_lag):
+LAG_MIN_FRAMES = 24          # about a second: a match on fewer frames proves nothing
+LAG_MIN_MOTION = 1.0         # grey levels (0..255) the liveliest parts must vary by; rounding alone gives 0.5
+
+
+def _has_motion(frames):
+    """Does anything move? Judged on the six thumbnail pixels that change the most, so a talking head in a wide
+    shot counts and the coding noise of a still one does not."""
+    return bool(np.sort(frames.std(axis=0), axis=None)[-6:].mean() >= LAG_MIN_MOTION)
+
+
+def best_time_lag(ref_frames, test_frames, max_lag, allowed=None):
     """Find lag (in frames) so that test[n + lag] matches ref[n].
 
-    ref_frames/test_frames: (N, h, w) float arrays of tiny greyscale thumbnails.
+    ref_frames/test_frames: (N, h, w) float arrays of tiny greyscale thumbnails. allowed = (lowest, highest) lag
+    that may be chosen; lags outside it are still looked at, and when one fits better the answer is unsure.
+    Of equally good lags the one nearest the middle of `allowed` wins (nearest 0 without it). Too few frames or
+    nothing moving: confidence 0.
     Returns (lag, confidence 0..1, cost)."""
+    lo, hi = (-max_lag, max_lag) if allowed is None else (math.ceil(allowed[0]), math.floor(allowed[1]))
+    middle = (lo + hi) // 2
+
     def norm(f):
         f = f.reshape(f.shape[0], -1).astype(np.float64)
         f = f - f.mean(axis=1, keepdims=True)
@@ -214,9 +231,9 @@ def best_time_lag(ref_frames, test_frames, max_lag):
     R, T = norm(ref_frames), norm(test_frames)
     nr, nt = len(R), len(T)
     if nr < 3 or nt < 3:
-        return 0, 0.0, float("inf")
+        return middle, 0.0, float("inf")
     costs = {}
-    min_overlap = max(3, min(nr, nt) // 3)
+    min_overlap = max(3, min(nr, nt, LAG_MIN_FRAMES), min(nr, nt) // 3)
     for lag in range(-max_lag, max_lag + 1):
         i0 = max(0, -lag)
         i1 = min(nr, nt - lag)
@@ -224,15 +241,17 @@ def best_time_lag(ref_frames, test_frames, max_lag):
             continue
         d = np.abs(R[i0:i1] - T[i0 + lag:i1 + lag]).mean()
         costs[lag] = float(d)
-    if not costs:
-        return 0, 0.0, float("inf")
-    order = sorted(costs, key=costs.get)
-    best = order[0]
+    inside = {k: c for k, c in costs.items() if lo <= k <= hi}
+    if not inside:
+        return middle, 0.0, float("inf")
+    least = min(inside.values())
+    best = min((k for k, c in inside.items() if c <= least * 1.001 + 1e-6), key=lambda k: (abs(k - middle), k))
     c0 = costs[best]
-    others = [costs[k] for k in order[1:] if abs(k - best) > 2]
-    c1 = min(others) if others else c0 * 2 + 1e-6
-    conf = clamp01((c1 - c0) / max(c1, 1e-9) * 2.0)
-    return best, conf, c0
+    others = [c for k, c in costs.items() if abs(k - best) > 2]
+    if not others or min(nr, nt) < LAG_MIN_FRAMES or not (_has_motion(ref_frames) and _has_motion(test_frames)):
+        return best, 0.0, c0
+    c1 = min(others)
+    return best, float(clamp01((c1 - c0) / max(c1, 1e-9) * 2.0)), c0
 
 
 # ------------------------------------------------------------------ black bars
@@ -258,6 +277,39 @@ def _dark_run(v, thresh, skip):
     return n
 
 
+NARROW_KEEP = 0.2             # a 9:16 phone video inside a 21:9 frame fills 24 % of it, inside a 16:9 one 32 %
+
+
+def _narrow_bars(y, thresh, kx):
+    """Side bars that together cover more than half the width (a phone video in a wide frame). Every row is then
+    mostly black, so the columns are found first, from their bright end. A lit face or a doorway in a dark scene
+    looks much the same, so all of this must hold, or the answer is None: the picture has the frame's full height,
+    sits in the middle, its sides are straight, and both bars are evenly black. (left, right) or None."""
+    h, w = y.shape
+    sy = max(1, h // 640)
+    bright, typical = np.percentile(y[::sy], (90, 50), axis=0)
+    edges = []
+    for v in (bright, typical):
+        left, right = _dark_run(v, thresh, kx), _dark_run(v[::-1], thresh, kx)
+        if left + right >= w:
+            return None
+        edges.append((left, right))
+    (left, right), inner = edges[0], edges[1]
+    near = max(4, round(w * 0.01))
+    if max(inner[0] - left, inner[1] - right) > near or abs(left - right) > 2 * near:
+        return None                           # sides that slant or fade (a spotlight), or not in the middle
+    left, right = inner
+    if min(left, right) < 4 or w - left - right < w * NARROW_KEEP:
+        return None
+    for bar in (y[::sy, near // 2:left - near // 2:2], y[::sy, w - right + near // 2:w - near // 2:2]):
+        if bar.size == 0 or np.percentile(np.abs(bar - np.median(bar)), 95) > 1.5:
+            return None                       # dark, but not black: part of the scene
+    rows = np.median(y[:, left:w - right], axis=1)
+    if _dark_run(rows, thresh, 2) + _dark_run(rows[::-1], thresh, 2) > h * 0.02:
+        return None
+    return left, right
+
+
 def bar_sizes(y, thresh=BAR_THRESHOLD, min_keep=0.35):
     """Black bars of ONE frame of luma (0..255): (left, top, right, bottom) in pixels, or None when the frame is
     too dark to tell. A dark part of the picture at an edge reads as a bar here (too big, never too small) –
@@ -265,6 +317,19 @@ def bar_sizes(y, thresh=BAR_THRESHOLD, min_keep=0.35):
     h, w = y.shape
     if h < 16 or w < 16:
         return None
+    found = _usual_bars(y, thresh, min_keep)
+    if found is None:
+        if w > h:
+            side = _narrow_bars(y, thresh, max(2, round(w * 0.002)))
+            found = side and (side[0], 0, side[1], 0)
+        elif h > w:                           # a wide film in an upright frame: the same, turned
+            side = _narrow_bars(y.T, thresh, max(2, round(h * 0.002)))
+            found = side and (0, side[0], 0, side[1])
+    return found
+
+
+def _usual_bars(y, thresh, min_keep):
+    h, w = y.shape
     sx, sy = max(1, w // 640), max(1, h // 640)     # a row is judged on every sx-th pixel: plenty for a median
     kx, ky = max(2, round(w * 0.002)), max(2, round(h * 0.002))
     left = top = right = bottom = 0

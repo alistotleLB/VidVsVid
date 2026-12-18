@@ -969,6 +969,7 @@ class GLCanvas(QOpenGLWidget):
 
     # ------------------------------------------------------------ capture / probing pixels
     def _tmp_target(self, w, h):
+        """(fbo, texture) of a capture target, or None when the graphics card gives no usable one."""
         key = (w, h)
         if key in self._tmp:
             return self._tmp[key]
@@ -976,8 +977,9 @@ class GLCanvas(QOpenGLWidget):
             self._free_tmp()
         tex = GL.glGenTextures(1)
         fbo = GL.glGenFramebuffers(1)
+        fmt = self._tmp_fmt
         for internal, typ in ((GL_RGBA16, GL.GL_UNSIGNED_SHORT), (GL.GL_RGBA8, GL.GL_UNSIGNED_BYTE)):
-            if self._tmp_fmt == GL.GL_RGBA8 and internal == GL_RGBA16:
+            if fmt == GL.GL_RGBA8 and internal == GL_RGBA16:
                 continue
             GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
             GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, internal, w, h, 0, GL.GL_RGBA, typ, None)
@@ -988,7 +990,15 @@ class GLCanvas(QOpenGLWidget):
             if GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER) == GL.GL_FRAMEBUFFER_COMPLETE:
                 self._tmp_fmt = internal
                 break
-            log.warning("capture target 0x%x not renderable, falling back to 8-bit", internal)
+            log.warning("capture target 0x%x not renderable%s", internal,
+                        ", falling back to 8-bit" if internal == GL_RGBA16 else "")
+        else:
+            log.warning("no capture target of %d x %d", w, h)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            GL.glDeleteFramebuffers(1, [fbo])
+            GL.glDeleteTextures([tex])
+            return None
         self._tmp[key] = (fbo, tex)
         return fbo, tex
 
@@ -1013,6 +1023,7 @@ class GLCanvas(QOpenGLWidget):
 
         size=(w,h) forces a common size, a {slot: (w, h)} dict one size per slot, else each slot's native
         (active) size.
+        Nothing at all ({}) when the graphics card refuses a buffer for it: the caller says so.
         align_to=slot: apply each slot's pixel shift relative to that slot, so the frames line up like on screen.
         """
         sizes = size if isinstance(size, dict) else {i: size for i in slot_ids}
@@ -1044,7 +1055,11 @@ class GLCanvas(QOpenGLWidget):
                     continue
                 dims = s.active_dims if use_crop else s.dims
                 w, h = sizes.get(i) or dims
-                fbo, _tex = self._tmp_target(w, h)
+                target = self._tmp_target(w, h)
+                if target is None:
+                    out = {}
+                    break
+                fbo, _tex = target
                 GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, fbo)
                 self._target_h = h
                 GL.glClearColor(0, 0, 0, 1)

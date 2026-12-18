@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from conftest import add_noise
-from vidvsvid import jobs, quality
+from vidvsvid import detail, jobs, quality
 
 TIMES = (1.0, 2.5, 4.0)
 REAL_TIMES = (1.0, 3.0, 5.0, 7.0)
@@ -19,11 +19,11 @@ GRAIN = 4.0          # σ in 8-bit code values: heavy grain
 
 
 def frames_of(job, ffmpeg, path, size, times=TIMES):
-    """One entry per sample point: the two consecutive frames the app decodes there."""
+    """One entry per sample point: the frames the app decodes there (three in a row and a later one)."""
     out = []
     for t in times:
-        fr, problem = jobs.sample_luma(job, ffmpeg, str(path), t, 25, None, size)
-        assert len(fr) == 2, problem
+        fr, problem = jobs.sample_luma(job, ffmpeg, str(path), t, 25, None, size, 3, later=8)
+        assert len(fr) == 4, problem
         out.append(fr)
     return out
 
@@ -33,12 +33,21 @@ def noisy(points, sigma, seed=1):
     return [add_noise(pair, sigma, seed + 10 * k) for k, pair in enumerate(points)]
 
 
-def run_score(versions, scales=None):
-    """versions: {name: [frame pairs]} -> (scores, pooled), the same path the app takes."""
-    scales = scales or {}
-    pooled = {k: quality.pool_version([quality.point_meters(pair, scales.get(k, 1.0)) for pair in pts])
-              for k, pts in versions.items()}
-    return quality.score(pooled), pooled
+def run_score(versions):
+    """versions: {name: [frames per sample point]} -> (scores, pooled), the same path the app takes."""
+    names = list(versions)
+    patches, faults = {n: [] for n in names}, {n: [] for n in names}
+    pairs = {(a, b): [] for i, a in enumerate(names) for b in names[i + 1:]}
+    for k, frames in enumerate(zip(*versions.values())):
+        got, match = detail.measure({n: detail.View(f) for n, f in zip(names, frames)}, k)
+        for n, f in zip(names, frames):
+            patches[n] += got[n]
+            faults[n].append(quality.problems(f[0], k))
+        for ab in pairs:
+            pairs[ab] += match[ab]
+    found = {(a, b): detail.compare(patches[a], patches[b], m) for (a, b), m in pairs.items()}
+    pooled = {n: quality.pool_version(faults[n], quality.grain(patches[n])) for n in names}
+    return quality.score(pooled, found), pooled
 
 
 def blur3(f):
@@ -89,19 +98,12 @@ def real_result(job, ffmpeg, d):
     return _REAL_CACHE[d]
 
 
-# Known failure since 2026-11-22 (PROJECT.md): heavy grain hides the BLOCKING meter (and banding / ringing), so a
-# bad copy with grain loses up to ~20 penalty points and can outscore the good copy. Detail itself is fixed.
-KNOWN_T3 = "known failure: grain hides the blocking / banding meters (detail itself is fixed)"
-
-
 # ------------------------------------------------------------------ T1–T4, synthetic test pattern
 def test_t1_good_beats_bad_synthetic(synth_result):
     _, s = synth_result
     assert s["good"] > s["bad"]
 
 
-@pytest.mark.xfail(reason="known miss: +9 % on the synthetic test pattern (target 5 %; real footage 0–3 %)",
-                   strict=False)
 def test_t2_grain_adds_little_detail_synthetic(synth_result):
     d, _ = synth_result
     assert d["bad+grain"] <= d["bad"] * 1.05
@@ -113,7 +115,6 @@ def test_t2b_grain_is_not_detail_synthetic(synth_result):
     assert d["bad+grain"] <= d["bad"] * 1.25
 
 
-@pytest.mark.xfail(reason=KNOWN_T3, strict=False)
 def test_t3_bad_with_grain_does_not_win_synthetic(synth_result):
     _, s = synth_result
     assert s["bad+grain"] < s["good"]
@@ -134,7 +135,7 @@ def test_t5_blur_has_less_detail(synth):
 def test_t5_lower_resolution_has_less_detail(job, ffmpeg, media, synth):
     good, _ = synth
     small = frames_of(job, ffmpeg, media / "small.mp4", (640, 360))
-    sc, _ = run_score({"good": good, "small": small}, scales={"small": 0.5})
+    sc, _ = run_score({"good": good, "small": small})
     assert sc["small"]["detail_rel"] < 0.9 * sc["good"]["detail_rel"], sc
 
 
@@ -166,7 +167,6 @@ def test_real_t2_grain_adds_little_detail(job, ffmpeg, d):
 
 @real
 @each_clip
-@pytest.mark.xfail(reason=KNOWN_T3, strict=False)
 def test_real_t3_bad_with_grain_does_not_win(job, ffmpeg, d):
     _, (_, s) = real_result(job, ffmpeg, d)
     assert s["bad+grain"] < s["good"]
@@ -186,5 +186,5 @@ def test_real_t5_half_resolution_has_less_detail(job, ffmpeg, d):
         pytest.skip("no small.mkv")
     good, _ = real_result(job, ffmpeg, d)
     small = frames_of(job, ffmpeg, d / "small.mkv", (960, 540), REAL_TIMES)
-    sc, _ = run_score({"good": good, "small": small}, scales={"small": 0.5})
+    sc, _ = run_score({"good": good, "small": small})
     assert sc["small"]["detail_rel"] < 0.9 * sc["good"]["detail_rel"], sc

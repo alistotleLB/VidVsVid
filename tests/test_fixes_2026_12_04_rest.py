@@ -108,11 +108,11 @@ def test_a_stretched_pixel_video_is_not_called_framed_differently(W, ffmpeg, ffp
         return p
     names = {0: "A", 1: "B"}
     before = W.MainWindow._score_work(job, ffmpeg, ffprobe, plan(False), names, 4)
-    assert "framed differently" in before["note"]                 # how 2.3.1 measured it
+    assert "framed differently" in before["verdict"]              # without the shown shape: no fair score
     res = W.MainWindow._score_work(job, ffmpeg, ffprobe, plan(True), names, 4)
-    assert "framed differently" not in res["note"]
+    assert "framed differently" not in res["verdict"]
     assert res["rows"]["size"][1] == (480, 360)                   # the size row still names what the file stores
-    assert res["scores"][0]["score"] >= res["scores"][1]["score"]  # the full-width copy is not the worse one
+    assert res["winner"] != 1                                     # the full-width copy is not the worse one
 
 
 # ================================================================== 12: frame stepping, no waiting on mpv

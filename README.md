@@ -120,7 +120,7 @@ click a link such as **User guide** or **GitHub page**.
 ## Known limitations
 
 - Windows only. There is no Mac or Linux version.
-- Heavy film grain can hide blocky patches, so a grainy version may score a little higher than it should.
+- In a shot where nothing moves, dirt or noise that stands still can look like detail to the score.
 - Scores compare versions of the same video. They don't compare different videos with each other.
 - The app is not code-signed, so Windows shows a warning the first time (see step 3 above).
 

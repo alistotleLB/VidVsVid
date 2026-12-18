@@ -99,6 +99,7 @@ class Tour(QWidget):
         self.next.setText("Done" if self.i == len(self.steps) - 1 else "Next")
         self._place()
         self.update()
+        self.setFocus()                     # the keys act on the tour, whatever had the keyboard meanwhile
 
     def _end(self, completed):
         self.win.removeEventFilter(self)
@@ -135,6 +136,14 @@ class Tour(QWidget):
         self.card.move(int(x), int(y))
 
     # ------------------------------------------------------------ events
+    def event(self, ev):
+        """The window's own shortcuts (Esc, Space, arrows and the rest) wait while the tour shows: every key
+        comes here as a plain key press."""
+        if ev.type() == QEvent.ShortcutOverride:
+            ev.accept()
+            return True
+        return super().event(ev)
+
     def eventFilter(self, obj, ev):
         if obj is self.win and ev.type() == QEvent.Resize and self.isVisible():
             self.setGeometry(self.win.rect())

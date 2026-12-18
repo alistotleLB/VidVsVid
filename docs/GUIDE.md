@@ -128,31 +128,44 @@ metrics, auto-align) skips the bars. The quality score always leaves bars out
 (the tooltip of its Picture size row shows the size it measured).
 
 ### Quality score – which version looks better (no original needed)
-Analyze tab → **Score videos (Ctrl+K)**. Every open version is measured on its own, on the same frames and the same
-24 spots of each frame, and gets a 0–100 score plus a verdict in plain words, such as *"B looks clearly better than
-A: it is sharper, with fewer compression artifacts and less banding."* The best version's card is outlined in its
-video's color and carries a tick badge on its corner (a tie shows no tick). The explanation above the button steps aside while a result is showing;
-rest the mouse on **Score videos** to read it again.
+Analyze tab → **Score videos (Ctrl+K)**. Every open version is looked at in the same places of the same frames, and
+each one is compared with each other one. You get a 0–100 score plus a verdict in plain words, such as *"B looks
+clearly better than A: it is sharper, with fewer compression artifacts and less banding."* The best version's card is
+outlined in its video's color and carries a tick badge on its corner (a tie shows no tick). The explanation above the
+button steps aside while a result is showing; rest the mouse on **Score videos** to read it again.
+
+**What can't win a score.** A poor copy doesn't win because someone sharpened it, raised its contrast, added grain,
+repeated its frames, enlarged it or burned subtitles into it: only detail the other version really lacks counts. When
+one version only has stronger edges, the verdict says so and names no winner for it.
+
+**No winner.** Instead of guessing, the score says so when the versions show different pictures, are framed
+differently, or when one is HDR and another is not. The measurements are still shown. Changing an offset, the black
+bars or a video clears the score, because it no longer fits what you see.
 
 Under the verdict, each row shows one measurement for every video. Rest the mouse on a row to read what it means
 and whether higher or lower is better. A bar's color tells you which video it belongs to (the same color as the
 video's letter); its length shows how much. The rows:
-* **Sharpness & detail** – edge steepness and fine texture, as % of the sharpest version (judged at the size you'd
-  watch, so a 1080p copy is fairly compared with a 4K one).
+* **Sharpness & detail** – how much fine detail the picture really holds, as % of the most detailed version. A 1080p
+  copy and a 4K one are measured on the same scale. Sharpening adds nothing.
 * **Compression artifacts** – the small squares of a video squeezed too hard (block edges on the 8×8 / 16×16
   grid).  **Banding** – flat steps inside smooth gradients (skies, walls).  **Ringing** – halos / mosquito noise
   next to hard edges.
+* A dash (—) in these rows means it can't be measured, for example because heavy grain hides it. It then counts neither
+  for nor against a version.
 * **Grain / noise** and **bits per pixel** are shown for information but not scored (grain can be wanted).
 * **Picture size** – by its everyday name (SD, HD, Full HD, 2K, 4K …), so a few pixels more or less between two
   versions do not look like a difference. The row's tooltip gives each video's exact size.
 
 Made for unfinished or damaged downloads: only the time ranges that every version really contains are sampled
 (the end of an unfinished file and holes in the data are found from the file itself), points where a version cannot
-be decoded cleanly are skipped, and points where the versions show different pictures are left out. A note appears
-under the result only when something was skipped or looks wrong (an unfinished file, damaged spots, versions that
-do not line up). The score measures at 24 places spread evenly over the video. Scores are relative: they compare
+be decoded cleanly are skipped, and parts of the picture that show something else in one version (subtitles, a logo)
+are left out. A note appears under the result only when something was skipped or looks wrong (an unfinished file,
+damaged spots). The score measures at 24 places spread over the video. Scores are relative: they compare
 versions of the same video, not different videos. The score uses your time offsets and always leaves detected
 black bars out, whether or not "Ignore black bars" is on.
+
+What it can't tell: in a shot where nothing moves, dirt or noise that stands perfectly still looks much like detail.
+Differences too small to see count as a tie.
 
 ### Measuring
 * The **Graph** strip above the timeline (Ctrl+G) shows the **bit rate** over time for every video (with key
@@ -164,13 +177,15 @@ black bars out, whether or not "Ignore black bars" is on.
 ### Aligning two exports
 * **Auto-align (Ctrl+Shift+A, Tune tab)**: finds the time offset by matching the motion of the clips (searches
   ±5 s by default) and then the pixel shift by phase correlation. A progress bar shows how far it is, and
-  **Cancel** stops it.
+  **Cancel** stops it. It also stops, and says so, when you change an offset, the reference or the black bars
+  while it works.
 * Or set the offsets by hand in Tune: time (frames) and shift X / Y (pixels, 0.1 px steps).
 
 ### In / Out, loop, sessions
 * **I** / **O** set In and Out points, **X** clears them. With **Loop (L)** on, playback loops between them.
 * **Sessions** (☰ menu, Ctrl+Alt+S to save, Ctrl+Shift+O to open) store the files, offsets, black-bar
-  setting, In / Out, layout, zoom and view options in a small `.vcsession` file.
+  setting, In / Out, layout, zoom and view options in a small `.vcsession` file. A video that cannot be found when you open a session
+  stays in the file when you save it again, until you open another video in its place.
 
 ### Info (under the videos)
 As soon as a video is open, the **Info** panel under the pictures lists what each file is: container, codec,

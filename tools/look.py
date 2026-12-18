@@ -1,4 +1,4 @@
-"""Run the real VidVsVid window quietly (never in front, never focused) and save screenshots of it.
+"""Run the real VidVsVid window behind all other windows (never focused) and save screenshots of it.
 
     .venv\\Scripts\\python.exe tools\\look.py --out <folder> [--size 1480x920] [--shots main,settings,...] [videos...]
 
@@ -25,7 +25,9 @@ def parse():
     ap.add_argument("--first-start", choices=("none", "fresh", "updated"), default="none",
                     help="fresh = no settings yet (the tour should appear); updated = last run was 2.2.0 "
                          "(What's new should appear); none = an ordinary start")
-    ap.add_argument("--feed", help="JSON file standing in for GitHub's 'latest release' answer (update check)")
+    ap.add_argument("--updated-from", default="2.2.0", help="with --first-start updated: the version that ran last")
+    ap.add_argument("--feed", help="JSON file standing in for GitHub's 'latest release' answer (update check); a "
+                                   "CHANGELOG.md next to it stands in for the new version's own")
     ap.add_argument("--stand-in-repo", help="pretend this GitHub repository (owner/name) is set, to see the "
                                             "GitHub links; nothing is contacted")
     ap.add_argument("--stand-in-name", help="show this name in About instead of the real one (for screenshots "
@@ -47,7 +49,7 @@ def main():
         os.remove(ini)
     if args.first_start != "fresh":
         from vidvsvid import util
-        last = "2.2.0" if args.first_start == "updated" else util.APP_VERSION
+        last = args.updated_from if args.first_start == "updated" else util.APP_VERSION
         with open(ini, "w", encoding="utf-8") as f:
             f.write(f"[General]\nlast_run_version={last}\n")
     if args.feed:
@@ -97,6 +99,8 @@ def main():
             yield 200
             waited += 200
         result["loaded"] = [bool(win.slots[i].has_media) for i in range(3)]
+        result["in_front_of"] = quiet.in_front_of(win)   # other programs' windows it covers: must be none
+        result["opacity"] = win.windowOpacity()
         yield 1500                                   # first frames, metadata, layout settle
         check_quiet()
         wanted = [s.strip() for s in args.shots.split(",") if s.strip()]
@@ -217,7 +221,7 @@ def shot_about(win, save):
             raise AssertionError(f"About: '{w.text()[:30]}' is cut off ({w.width()} < {need} px)")
         if w.x() < 0 or w.x() + w.width() > w.parentWidget().width():
             raise AssertionError(f"About: '{w.text()[:30]}' runs off the window")
-    if win.updater.state.get("status") == "available":
+    if win.updater.state.get("status") in ("available", "ready"):
         save(win, "main-update-ready")
         d._show_available()
         yield 300
@@ -230,10 +234,17 @@ def shot_about(win, save):
 
 
 def shot_whatsnew(win, save):
+    """What's new as the menu opens it, and scrolled to its end when it is long."""
     win.show_whats_new()
     yield 300
-    save(win._whats_new_dlg, "whats-new")
-    win._whats_new_dlg.close()
+    d = win._whats_new_dlg
+    save(d, "whats-new")
+    bar = d.scroll.verticalScrollBar()
+    if bar.maximum() > 0:
+        bar.setValue(bar.maximum())
+        yield 200
+        save(d, "whats-new-end")
+    d.close()
     yield 0
 
 

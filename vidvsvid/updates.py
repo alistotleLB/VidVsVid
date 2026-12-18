@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from PySide6.QtCore import QObject, Signal
@@ -98,12 +99,46 @@ def trim_items(items):
     return named + ([("", GENERAL_LINE)] if general else [])
 
 
+def changes_since(since, upto, entries=None):
+    """Every version after `since` up to and including `upto`, newest first: [{'version', 'date', 'items' (at most
+    MAX_ITEMS), 'general' (had smaller changes too)}]. Only `upto` itself when `since` is unknown or not older."""
+    entries = read_changelog() if entries is None else entries
+    last = version_tuple(upto)
+    known = bool(since) and is_newer(upto, since)
+    out = {}
+    for e in entries:
+        v = version_tuple(e["version"])
+        if v == last or (known and version_tuple(since) < v < last):
+            out.setdefault(v, _section(e["version"], e.get("date", ""), e["items"]))
+    return [out[v] for v in sorted(out, reverse=True)]
+
+
+def _section(version, date, items):
+    items = trim_items(items)
+    return {"version": version, "date": date, "items": [it for it in items if it[1] != GENERAL_LINE],
+            "general": ("", GENERAL_LINE) in items}
+
+
+def as_changes(version, what):
+    """`what` as changes_since gives it; a plain item list becomes the one section of `version`."""
+    if what and not isinstance(what[0], dict):
+        return [_section(version, "", what)]
+    return list(what or [])
+
+
+def has_general(changes):
+    return any(c.get("general") for c in changes)
+
+
 def notes_to_items(body):
     """Release notes from GitHub (Markdown) -> the same item list; [] when the notes hold no bullet lines."""
     return trim_items(_items((body or "").splitlines()))
 
 
 # ------------------------------------------------------------------ first start of a version
+BEFORE_STAMPS = "2.2.0"       # the last version that did not write down which version ran
+
+
 def startup_plan(last_run_version, has_other_settings, current=util.APP_VERSION):
     """What to show when the window opens: 'tour' on a fresh install, 'whats_new' the first time a newer version
     runs, else None. A fresh install never gets What's new; an update never gets the tour."""
@@ -135,15 +170,20 @@ def installer_asset(data):
     return None
 
 
-def read_release(data, current=util.APP_VERSION):
-    """GitHub's 'latest release' JSON -> {'status': 'available' | 'up_to_date', 'version', 'items', 'url',
-    'installer'}."""
+def read_release(data, current=util.APP_VERSION, changelog=None):
+    """GitHub's 'latest release' JSON -> {'status': 'available' | 'up_to_date', 'version', 'items', 'changes',
+    'url', 'installer'}. changelog: the new version's own CHANGELOG.md; 'changes' is every version since `current`
+    from it. The release notes stand in for what it does not have."""
     if not isinstance(data, dict) or not data.get("tag_name"):
         raise ValueError("no release found")
     version = ".".join(str(n) for n in version_tuple(str(data["tag_name"])))
     newer = is_newer(version, current)
+    items = notes_to_items(data.get("body")) if newer else []
+    changes = changes_since(current, version, parse_changelog(changelog)) if newer else []
+    if (items or changes) and version_tuple((changes or [{"version": ""}])[0]["version"]) != version_tuple(version):
+        changes = [_section(version, "", items)] + changes      # without items when nothing says what it brings
     return {"status": "available" if newer else "up_to_date", "version": version,
-            "items": notes_to_items(data.get("body")) if newer else [],
+            "items": items, "changes": changes,
             "url": str(data.get("html_url") or ""),
             "installer": installer_asset(data) if newer else None}
 
@@ -170,8 +210,11 @@ def _file_matches(path, size, sha256):
 
 def download_installer(asset, version, progress=None, folder=None, timeout=30.0):
     """Download the installer for `version` into the update folder and check its size and SHA-256 against what
-    GitHub says. Returns the file's path; raises OSError / ValueError when it can't be had whole.
-    progress(percent) is called as it goes. A file already there and whole is used again."""
+    GitHub says. Returns the file's path; raises OSError / ValueError when it can't be had whole, or when there is
+    no SHA-256 to check it by. progress(percent) is called as it goes. A file already there and whole is used
+    again."""
+    if not asset.get("sha256"):
+        raise ValueError("no fingerprint to check the installer by")
     folder = folder or update_folder()
     os.makedirs(folder, exist_ok=True)
     name = f"VidVsVid-Setup-{version}.exe"
@@ -253,6 +296,32 @@ def fetch_latest(repo=None, timeout=8.0):
         return json.loads(r.read().decode("utf-8"))
 
 
+def fetch_changelog(tag, repo=None, timeout=8.0):
+    """CHANGELOG.md as it is in the version tagged `tag`. Raises OSError / ValueError when it cannot be read.
+    With VC_UPDATE_FEED the CHANGELOG.md next to that file stands in for it."""
+    feed = os.environ.get("VC_UPDATE_FEED") if not util.is_frozen() else None
+    if feed:
+        with open(os.path.join(os.path.dirname(os.path.abspath(feed)), "CHANGELOG.md"), "r", encoding="utf-8") as f:
+            return f.read()
+    repo = GITHUB_REPO if repo is None else repo
+    url = f"https://raw.githubusercontent.com/{repo}/{urllib.parse.quote(str(tag), safe='')}/CHANGELOG.md"
+    req = urllib.request.Request(url, headers={"User-Agent": "VidVsVid"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(1 << 20).decode("utf-8", "replace")
+
+
+def latest_state():
+    """Ask for the newest release and, when it is newer than this copy, for what changed since."""
+    data = fetch_latest()
+    state = read_release(data, util.APP_VERSION)
+    if state["status"] == "available":
+        try:
+            state = read_release(data, util.APP_VERSION, fetch_changelog(data["tag_name"]))
+        except Exception as e:  # noqa: BLE001 - the update is there all the same: its release notes will do
+            log.info("the new version's changelog could not be read: %s", e)
+    return state
+
+
 def can_check():
     """False when this build has nowhere to ask (no repository yet) or a quiet test run has no local feed."""
     if not util.is_frozen() and os.environ.get("VC_UPDATE_FEED"):
@@ -270,10 +339,11 @@ def can_install():
 
 class UpdateChecker(QObject):
     """Checks in the background; `changed` fires with the new state dict. States: off, checking, up_to_date,
-    available (with version, items, url; download_failed when the installed copy couldn't fetch it), downloading
-    (with percent), ready (with file: the installer, downloaded and checked), failed.
+    available (with version, items, changes, url; download_failed when the installed copy couldn't fetch it),
+    downloading (with percent), ready (with file: the installer, downloaded and checked), failed.
     The installed copy downloads a newer version by itself; install() then starts it and `installStarted` fires
-    (the window closes so the installer can replace it)."""
+    (the window closes so the installer can replace it).
+    updated_from: the version the user had before this one ('' = a fresh install); the window sets it."""
     changed = Signal(dict)
     installStarted = Signal()
 
@@ -281,6 +351,7 @@ class UpdateChecker(QObject):
         super().__init__(parent)
         self.state = {"status": "off" if not can_check() else "idle"}
         self._busy = False
+        self.updated_from = ""
 
     def check(self):
         if self._busy or not can_check() or self.state.get("status") == "ready":
@@ -292,11 +363,12 @@ class UpdateChecker(QObject):
     def _work(self):
         try:
             try:
-                state = read_release(fetch_latest())
+                state = latest_state()
             except Exception as e:  # noqa: BLE001 - any failure (a connection cut mid-answer raises http.client's
                 log.info("update check failed: %s", e)      # own errors) must end as "couldn't check", never stuck
                 state = {"status": "failed"}
-            if state.get("status") == "available" and state.get("installer") and can_install():
+            # an installer that can't be checked (no fingerprint from GitHub) is never run by itself: Download instead
+            if state.get("status") == "available" and (state.get("installer") or {}).get("sha256") and can_install():
                 state = self._download(state)
         finally:
             self._busy = False

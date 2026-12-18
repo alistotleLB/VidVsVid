@@ -5,17 +5,37 @@
 ; can update itself: it downloads this installer and runs it with  /S /UPDATE  - silent, waits for the app to
 ; close, replaces it, opens it again. The file VidVsVid.installed next to the exe tells the app it was installed
 ; (settings then live in %LOCALAPPDATA%\VidVsVid and updates install themselves).
+;
+; VidVsVid.files, also next to the exe, lists every file and folder this installer brought (file-list.ps1 makes it
+; while compiling). Updating and removing touch only what that list names: the folder can hold other things. Versions
+; 2.4.0 and 2.4.1 came without a list: files-2.4.txt is theirs, read from the released packages.
+; An update unpacks everything into VidVsVid-new first, then swaps the files; if anything fails, or the computer goes
+; off halfway, the old ones go back. Someone's own file with the name of a new one ends up in "Kept files".
+;
+; Extra switches for tests only:  /DPREVIEW  pages without installing;  /DFILESONLY  the file work alone, no registry,
+; no shortcuts, nothing started (tests\test_review_engine.py);  /DNEEDKB=<n>  pretend it needs that much space;
+; /DLEGACY=<file>  another list than files-2.4.txt.
 
 Unicode true
 ManifestDPIAware true
 !include MUI2.nsh
 !include LogicLib.nsh
 !include FileFunc.nsh
+!include TextFunc.nsh
 
 !define APP "VidVsVid"
 !define EXE "VidVsVid.exe"
 !define UNINST "Uninstall VidVsVid.exe"
 !define MARKER "VidVsVid.installed"
+!define FILES "VidVsVid.files"
+!define NEW "$NewDir"                    ; <install folder>\VidVsVid-new: the new version while it is unpacked
+!define OLD "$OldDir"                    ; <install folder>\VidVsVid-old: the old one while the files are swapped
+!define OURS "VidVsVid.temp"             ; in both: this installer made the folder, so it may delete it
+!define DONE "VidVsVid.swapped"          ; in OLD: every new file is in its place, there is no way back any more
+!define KEPT "Kept files"
+!ifndef LEGACY
+!define LEGACY "${__FILEDIR__}\files-2.4.txt"
+!endif
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VidVsVid"
 !define APPKEY "Software\VidVsVid"
 !define REPO "https://github.com/alistotleLB/VidVsVid"
@@ -23,7 +43,9 @@ ManifestDPIAware true
 Name "${APP}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
+!ifndef FILESONLY
 InstallDirRegKey HKCU "${APPKEY}" "InstallDir"
+!endif
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText " "            ; the version is on the Welcome page; a grey line of small print here only adds noise
@@ -39,6 +61,16 @@ VIAddVersionKey "CompanyName" "Ali Chehade Farhat"
 VIAddVersionKey "LegalCopyright" "Ali Chehade Farhat"
 
 Var Update     ; 1 when started by the app with /UPDATE
+Var Fresh      ; 1 when VidVsVid was not in the chosen folder before
+Var Failed     ; 1 once a file could not be put in its place
+Var Stuck      ; 1 once a file could not be put back or deleted
+Var NewDir
+Var OldDir
+
+!ifndef PREVIEW
+!tempfile LIST
+!system 'powershell -NoProfile -ExecutionPolicy Bypass -File "${__FILEDIR__}\file-list.ps1" -Source "${SRCDIR}" -Out "${LIST}"' = 0
+!endif
 
 ; ---------------------------------------------------------------- look: the About window's near-black and the logo
 ; Every page is dark, frame and buttons included (DarkFrame / DarkPage below): Windows draws the button bar,
@@ -103,8 +135,9 @@ Var Update     ; 1 when started by the app with /UPDATE
 !insertmacro MUI_LANGUAGE "English"
 
 ; ---------------------------------------------------------------- helpers
-; Wait until VidVsVid.exe in the install folder is closed (a running exe can't be deleted). Started by the app's
-; "Restart to update", the app is closing: wait quietly up to a minute. Started by hand: ask straight away.
+; Wait until VidVsVid.exe in the install folder is closed (a running exe can't be opened for writing; nothing is
+; written). Started by the app's "Restart to update", the app is closing: wait quietly up to a minute. Started by
+; hand: ask straight away.
 !macro WAIT_FOR_APP un
 Function ${un}WaitForApp
   StrCpy $R1 0
@@ -113,8 +146,9 @@ Function ${un}WaitForApp
       ${Break}
     ${EndIf}
     ClearErrors
-    Delete "$INSTDIR\${EXE}"
+    FileOpen $R3 "$INSTDIR\${EXE}" a
     ${IfNot} ${Errors}
+      FileClose $R3
       ${Break}
     ${EndIf}
     ${If} ${Silent}
@@ -136,21 +170,365 @@ FunctionEnd
 !insertmacro WAIT_FOR_APP ""
 !insertmacro WAIT_FOR_APP "un."
 
-; The program's own files only. Never RMDir /r $INSTDIR: the folder can be one the user chose with other things in it.
-!macro REMOVE_APP_FILES
-  RMDir /r "$INSTDIR\_internal"
-  RMDir /r "$INSTDIR\lib"
-  RMDir /r "$INSTDIR\bin"
-  RMDir /r "$INSTDIR\licenses"
-  Delete "$INSTDIR\${EXE}"
-  Delete "$INSTDIR\User guide.md"
-  Delete "$INSTDIR\LICENSE.txt"
-  Delete "$INSTDIR\THIRD-PARTY-NOTICES.md"
-  RMDir "$INSTDIR\data"
+; The next line of the list open in $R4 -> ${out}, without its line end; "" after the last one.
+!macro NEXT_LINE out
+  ClearErrors
+  FileRead $R4 ${out}
+  ${If} ${Errors}
+    StrCpy ${out} ""
+  ${Else}
+    ${TrimNewLines} ${out} ${out}
+  ${EndIf}
 !macroend
+!define NextLine "!insertmacro NEXT_LINE"
+
+; Make an empty file.
+!macro TOUCH file
+  FileOpen $R4 "${file}" w
+  FileClose $R4
+!macroend
+!define Touch "!insertmacro TOUCH"
+
+!macro FILE_LIST un
+; Where $NewDir and $OldDir are: a folder of that name this installer made, or a name nobody uses yet.
+Function ${un}TempFolders
+  StrCpy $R5 "$INSTDIR\VidVsVid-new"
+  Call ${un}OursOrFree
+  StrCpy $NewDir $R5
+  StrCpy $R5 "$INSTDIR\VidVsVid-old"
+  Call ${un}OursOrFree
+  StrCpy $OldDir $R5
+FunctionEnd
+
+Function ${un}OursOrFree                          ; $R5 -> itself, or with -2, -3... when that folder is someone else's
+  StrCpy $R2 $R5
+  StrCpy $R3 1
+  ${Do}
+    ${IfNot} ${FileExists} "$R5"
+    ${OrIf} ${FileExists} "$R5\${OURS}"
+      ${Break}
+    ${EndIf}
+    IntOp $R3 $R3 + 1
+    StrCpy $R5 "$R2-$R3"
+  ${Loop}
+FunctionEnd
+
+; Delete the files (not the folders) named in list $R6 from folder $R7. Sets $Stuck when one stays.
+Function ${un}DeleteListed
+  ClearErrors
+  FileOpen $R4 "$R6" r
+  ${Do}
+    ${NextLine} $R0
+    ${If} $R0 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $R1 $R0 1 -1
+    ${If} $R1 != "\"
+      Delete "$R7\$R0"
+      ${If} ${FileExists} "$R7\$R0"
+        StrCpy $Stuck 1
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+  FileClose $R4
+FunctionEnd
+
+; Remove the folders named in list $R6 from folder $R7, inner ones first, and only when nothing is left in them.
+Function ${un}RemoveEmptyFolders
+  Push ""
+  ClearErrors
+  FileOpen $R4 "$R6" r
+  ${Do}
+    ${NextLine} $R0                               ; (a list that isn't there reads as an empty one)
+    ${If} $R0 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $R1 $R0 1 -1
+    ${If} $R1 == "\"
+      Push $R0
+    ${EndIf}
+  ${Loop}
+  FileClose $R4
+  ${Do}
+    Pop $R0
+    ${If} $R0 == ""
+      ${Break}
+    ${EndIf}
+    RMDir "$R7\$R0"
+  ${Loop}
+FunctionEnd
+!macroend
+!insertmacro FILE_LIST ""
+!insertmacro FILE_LIST "un."
+
+; Never install among someone else's files: a folder with things in it that isn't a VidVsVid folder gets a VidVsVid
+; folder inside it.
+Function OwnFolder
+  ${Do}
+    ${If} ${FileExists} "$INSTDIR\${MARKER}"
+      ${Break}
+    ${EndIf}
+    FindFirst $R0 $R1 "$INSTDIR\*"
+    ${Do}
+      ${If} $R1 != "."
+      ${AndIf} $R1 != ".."
+        ${Break}
+      ${EndIf}
+      FindNext $R0 $R1
+    ${Loop}
+    FindClose $R0
+    ${If} $R1 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $INSTDIR "$INSTDIR\${APP}"
+  ${Loop}
+FunctionEnd
+
+; Enough room for a whole second copy (it is unpacked next to the old one)? Says so and stops when there isn't.
+Function NeedSpace
+!ifdef NEEDKB
+  StrCpy $R0 ${NEEDKB}
+!else
+  SectionGetSize 0 $R0                            ; the one section, in KB
+  IntOp $R0 $R0 + 30720
+!endif
+  ${GetRoot} "$INSTDIR" $R1
+  ClearErrors
+  ${DriveSpace} "$R1\" "/D=F /S=K" $R2
+  ${If} ${Errors}
+    Return                                        ; (a network folder may not tell: unpacking first keeps it safe)
+  ${EndIf}
+  System::Int64Op $R2 < $R0                       ; free space in KB outgrows NSIS's own 32-bit numbers
+  Pop $R3
+  ${If} $R3 == 1
+    IntOp $R0 $R0 / 1024
+    StrCpy $R4 "There isn't enough free space on drive $R1. VidVsVid needs $R0 MB to install. Nothing was changed.$\r$\n$\r$\nFree some space, then try again."
+    Call Stop
+  ${EndIf}
+FunctionEnd
+
+; Give up with the message in $R4. Quiet for a silent install, unless the app started it and someone is waiting.
+Function Stop
+  DetailPrint "$R4"
+  ${If} ${Silent}
+  ${AndIf} $Update == 0
+    Goto quiet
+  ${EndIf}
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$R4"
+  quiet:
+  SetErrorLevel 2
+  Abort
+FunctionEnd
+
+; Move one file out of the way: $R0, relative -> VidVsVid-old. Sets $Failed.
+Function PutAside
+  ${IfNot} ${FileExists} "$INSTDIR\$R0"
+    Return
+  ${EndIf}
+  ${GetParent} "${OLD}\$R0" $R2
+  CreateDirectory "$R2"
+  ClearErrors
+  Rename "$INSTDIR\$R0" "${OLD}\$R0"
+  ${If} ${Errors}
+    Sleep 1500                                    ; a virus scanner or a closing helper may still hold it
+    ClearErrors
+    Rename "$INSTDIR\$R0" "${OLD}\$R0"
+    ${If} ${Errors}
+      StrCpy $Failed 1
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Swap: every file of the old version aside, every file of the new one in its place. Renaming on one drive needs
+; no space. $Failed is 1 when something didn't work; UndoSwap then puts everything back, FinishSwap tidies up else.
+Function Swap
+  StrCpy $Failed 0
+  CreateDirectory "${OLD}"
+  ${Touch} "${OLD}\${OURS}"
+  ${If} ${FileExists} "$INSTDIR\${FILES}"
+    CopyFiles /SILENT "$INSTDIR\${FILES}" "${OLD}\${FILES}"
+    FileOpen $R4 "${OLD}\${FILES}" r
+    ${Do}
+      ${NextLine} $R0
+      ${If} $R0 == ""
+        ${Break}
+      ${EndIf}
+      StrCpy $R1 $R0 1 -1
+      ${If} $R1 != "\"
+        Call PutAside
+      ${EndIf}
+    ${LoopUntil} $Failed == 1
+    FileClose $R4
+    ${If} $Failed == 1
+      Return
+    ${EndIf}
+  ${EndIf}
+  FileOpen $R4 "${NEW}\${FILES}" r
+  ${Do}
+    ${NextLine} $R0
+    ${If} $R0 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $R1 $R0 1 -1
+    ${If} $R1 == "\"
+      CreateDirectory "$INSTDIR\$R0"
+    ${Else}
+      Call PutAside                               ; something of the same name the old list didn't know: the user's
+      ClearErrors
+      Rename "${NEW}\$R0" "$INSTDIR\$R0"
+      ${If} ${Errors}
+        StrCpy $Failed 1
+      ${EndIf}
+    ${EndIf}
+  ${LoopUntil} $Failed == 1
+  FileClose $R4
+  ${If} $Failed == 0
+    ${Touch} "${OLD}\${DONE}"
+  ${EndIf}
+FunctionEnd
+
+; After a swap that worked: the new list, the old files gone. Can be run again when it was cut short.
+Function FinishSwap
+  StrCpy $Stuck 0
+  ${If} ${FileExists} "${NEW}\${FILES}"
+    CopyFiles /SILENT "${NEW}\${FILES}" "$INSTDIR\${FILES}"
+  ${EndIf}
+  StrCpy $R6 "${OLD}\${FILES}"
+  StrCpy $R7 "$INSTDIR"
+  Call RemoveEmptyFolders                         ; folders only the old version had
+  StrCpy $R7 "${OLD}"
+  Call DeleteListed
+  ${If} $Stuck == 0                               ; (else the next install finishes it)
+    Call RemoveEmptyFolders
+    StrCpy $R6 "$INSTDIR\${FILES}"
+    Call RemoveEmptyFolders
+    Delete "${OLD}\${FILES}"
+    Delete "${OLD}\${DONE}"
+    Delete "${OLD}\${OURS}"
+    RMDir "${OLD}"
+    ${If} ${FileExists} "${OLD}"                  ; what is left was never ours: kept, under a name that says so
+      StrCpy $R3 1
+      StrCpy $R5 "$INSTDIR\${KEPT}"
+      ${DoWhile} ${FileExists} "$R5"
+        IntOp $R3 $R3 + 1
+        StrCpy $R5 "$INSTDIR\${KEPT} $R3"
+      ${Loop}
+      Rename "${OLD}" "$R5"
+    ${EndIf}
+  ${EndIf}
+  RMDir /r "${NEW}"
+FunctionEnd
+
+; Put the old version back exactly as it was. Can be run again: new files go back into VidVsVid-new, so one that is
+; there was never moved in, or is out already. VidVsVid-old goes only when every file is back.
+Function UndoSwap
+  StrCpy $Stuck 0
+  ClearErrors
+  FileOpen $R4 "${NEW}\${FILES}" r
+  ${Do}
+    ${NextLine} $R0
+    ${If} $R0 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $R1 $R0 1 -1
+    ${If} $R1 != "\"
+    ${AndIfNot} ${FileExists} "${NEW}\$R0"
+    ${AndIf} ${FileExists} "$INSTDIR\$R0"
+      ClearErrors
+      Rename "$INSTDIR\$R0" "${NEW}\$R0"
+      ${If} ${Errors}
+        StrCpy $Stuck 1
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+  FileClose $R4
+  StrCpy $R6 "${NEW}\${FILES}"
+  StrCpy $R7 "$INSTDIR"
+  Call RemoveEmptyFolders
+  Call BringBack                                  ; the user's files that only the new list names
+  StrCpy $R6 "${OLD}\${FILES}"
+  Call BringBack
+  ${If} $Stuck == 1
+    Return
+  ${EndIf}
+  StrCpy $R7 "${OLD}"
+  Call RemoveEmptyFolders
+  StrCpy $R6 "${NEW}\${FILES}"
+  Call RemoveEmptyFolders
+  Delete "${OLD}\${FILES}"
+  Delete "${OLD}\${OURS}"
+  RMDir "${OLD}"
+FunctionEnd
+
+Function BringBack                                ; everything in list $R6 that waits in VidVsVid-old
+  ClearErrors
+  FileOpen $R4 "$R6" r
+  ${Do}
+    ${NextLine} $R0
+    ${If} $R0 == ""
+      ${Break}
+    ${EndIf}
+    StrCpy $R1 $R0 1 -1
+    ${If} $R1 == "\"
+      ${If} ${FileExists} "${OLD}\$R0*.*"
+        CreateDirectory "$INSTDIR\$R0"
+      ${EndIf}
+    ${ElseIf} ${FileExists} "${OLD}\$R0"
+      ${GetParent} "$INSTDIR\$R0" $R2
+      CreateDirectory "$R2"
+      ${IfNot} ${FileExists} "${NEW}\${FILES}"    ; (the new list is lost: what is in the way can't be told, keep it)
+      ${AndIf} ${FileExists} "$INSTDIR\$R0"
+        Rename "$INSTDIR\$R0" "$INSTDIR\$R0.kept"
+      ${EndIf}
+      ClearErrors
+      Rename "${OLD}\$R0" "$INSTDIR\$R0"
+      ${If} ${Errors}
+        StrCpy $Stuck 1
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+  FileClose $R4
+FunctionEnd
+
+; An earlier install that was cut short in the folder chosen now: finish it or undo it.
+Function Recover
+  Call TempFolders
+  ${If} ${FileExists} "${OLD}\${DONE}"
+    Call FinishSwap
+  ${ElseIf} ${FileExists} "${OLD}"
+    Call UndoSwap
+    ${If} $Stuck == 1
+      Call NotBack
+    ${EndIf}
+  ${EndIf}
+  RMDir /r "${NEW}"
+  Call TempFolders
+FunctionEnd
+
+Function NotBack
+  StrCpy $R4 "Some VidVsVid files could not be put back after an update that failed. Restart the computer, then run this installer again to repair it."
+  Call Stop
+FunctionEnd
+
+; Versions 2.4.0 and 2.4.1 kept no list: give them theirs, so they are updated the same way.
+Function NeedFileList
+  ${If} ${FileExists} "$INSTDIR\${FILES}"
+  ${OrIfNot} ${FileExists} "$INSTDIR\${MARKER}"
+  ${OrIfNot} ${FileExists} "$INSTDIR\${EXE}"
+    Return
+  ${EndIf}
+  File "/oname=$INSTDIR\${FILES}" "${LEGACY}"
+FunctionEnd
+
+Function WriteMarker
+  FileOpen $0 "$INSTDIR\${MARKER}" w
+  FileWrite $0 "Installed by VidVsVid-Setup.exe ${VERSION}. The app updates itself while this file is here.$\r$\n"
+  FileClose $0
+FunctionEnd
 
 Function .onInit
   StrCpy $Update 0
+  StrCpy $Fresh 0
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/UPDATE" $R2
@@ -308,24 +686,50 @@ FunctionEnd
 
 ; ---------------------------------------------------------------- install
 Section "VidVsVid"
-!ifdef PREVIEW                ; tools\installer_look.py: show the pages, change nothing on this computer
+!ifdef PREVIEW               ; tools\installer_look.py: show the pages, change nothing on this computer
   Sleep 500                   ; in steps, so the progress bar moves
   Sleep 500
   Sleep 500
   Sleep 500
   Sleep 500
 !else
-  SetOutPath "$INSTDIR"
   Call WaitForApp
-  ${If} ${FileExists} "$INSTDIR\${MARKER}"        ; an earlier version is here: take its files away first,
-    !insertmacro REMOVE_APP_FILES                 ; a newer one can have fewer
+  Call Recover
+  Call OwnFolder
+  Call WaitForApp                                 ; (these two again: it may be another folder now)
+  Call Recover
+  Call NeedSpace
+  ${IfNot} ${FileExists} "$INSTDIR\${MARKER}"
+    StrCpy $Fresh 1
   ${EndIf}
+  SetOutPath "${NEW}"                             ; unpacked here first: a full disk stops this, not the old version
+  ${Touch} "${NEW}\${OURS}"
+  ClearErrors
+  File "/oname=${FILES}" "${LIST}"
   File /r "${SRCDIR}\*"
-  FileOpen $0 "$INSTDIR\${MARKER}" w
-  FileWrite $0 "Installed by VidVsVid-Setup.exe ${VERSION}. The app updates itself while this file is here.$\r$\n"
-  FileClose $0
+  ${If} ${Errors}
+    StrCpy $R4 "VidVsVid could not be unpacked. The disk may be full, or another program is in the way. Nothing was changed."
+    Call Stop
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  Call NeedFileList
+  ${If} $Fresh == 1
+    Call WriteMarker                              ; before the first file: cut short, the folder is still known as ours
+  ${EndIf}
+  Call Swap
+  ${If} $Failed == 1
+    Call UndoSwap
+    ${If} $Stuck == 1
+      Call NotBack
+    ${EndIf}
+    StrCpy $R4 "Some VidVsVid files are in use, so nothing was changed. Close VidVsVid and other programs that use its folder, then try again."
+    Call Stop
+  ${EndIf}
+  Call FinishSwap
+  Call WriteMarker
   WriteUninstaller "$INSTDIR\${UNINST}"
 
+!ifndef FILESONLY
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${APPKEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "${APP}"
@@ -342,24 +746,92 @@ Section "VidVsVid"
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" "$0"
 !endif
+!endif
 SectionEnd
 
-Function .onInstSuccess
-  ${If} $Update == 1                 ; updated from inside the app: open it again, as "Restart to update" promised
+Function OpenAgain                   ; updated from inside the app: open it again, as "Restart to update" promised
+!ifndef FILESONLY
+  ${If} $Update == 1
+  ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
     Exec '"$INSTDIR\${EXE}"'
   ${EndIf}
+!endif
+FunctionEnd
+
+Function .onInstSuccess
+  Call OpenAgain
+FunctionEnd
+
+Function .onInstFailed               ; also when the disk filled up while unpacking: the old version is untouched
+!ifndef PREVIEW
+  SetOutPath "$TEMP"                 ; (a folder that is the current one can't be removed)
+  ${If} $OldDir != ""
+  ${AndIfNot} ${FileExists} "${OLD}"  ; (while files wait there, the next install needs both to repair)
+    RMDir /r "${NEW}"
+  ${EndIf}
+  ${If} $Fresh == 1
+    Delete "$INSTDIR\${MARKER}"
+    RMDir "$INSTDIR"
+  ${EndIf}
+  Call OpenAgain
+!endif
 FunctionEnd
 
 ; ---------------------------------------------------------------- uninstall
 Section "Uninstall"
+!ifndef FILESONLY
   ExecWait '"$INSTDIR\${EXE}" --unregister-shell'   ; the Explorer "Compare" entry, if it points at this copy
+!endif
   Call un.WaitForApp
-  !insertmacro REMOVE_APP_FILES
+  Call un.TempFolders
+  ${If} ${FileExists} "${OLD}"                    ; an update was cut short: both versions' files go
+    ClearErrors
+    FileOpen $R4 "${NEW}\${FILES}" r
+    ${Do}
+      ${NextLine} $R0
+      ${If} $R0 == ""
+        ${Break}
+      ${EndIf}
+      ${IfNot} ${FileExists} "${NEW}\$R0"         ; it was moved in (a folder's name: Delete leaves it alone)
+        Delete "$INSTDIR\$R0"
+      ${EndIf}
+    ${Loop}
+    FileClose $R4
+    StrCpy $R7 "$INSTDIR"
+    StrCpy $R6 "${NEW}\${FILES}"
+    Call un.RemoveEmptyFolders
+    StrCpy $R6 "${OLD}\${FILES}"
+    Call un.RemoveEmptyFolders
+    StrCpy $R7 "${OLD}"
+    Call un.DeleteListed
+    Call un.RemoveEmptyFolders
+    Delete "${OLD}\${FILES}"
+    Delete "${OLD}\${DONE}"
+    Delete "${OLD}\${OURS}"
+    RMDir "${OLD}"
+  ${EndIf}
+  RMDir /r "${NEW}"
+!ifndef PREVIEW
+  ${IfNot} ${FileExists} "$INSTDIR\${FILES}"
+    File "/oname=$INSTDIR\${FILES}" "${LIST}"
+  ${EndIf}
+!endif
+  StrCpy $R7 "$INSTDIR"
+  StrCpy $R6 "$INSTDIR\${FILES}"
+  Call un.DeleteListed
+  Call un.RemoveEmptyFolders
+  Delete "$INSTDIR\${FILES}"
   Delete "$INSTDIR\${MARKER}"
   Delete "$INSTDIR\${UNINST}"
   RMDir "$INSTDIR"
+!ifndef FILESONLY
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
   DeleteRegKey HKCU "${UNKEY}"
   DeleteRegKey HKCU "${APPKEY}"
+!endif
 SectionEnd
+
+!ifdef LIST
+!delfile "${LIST}"
+!endif

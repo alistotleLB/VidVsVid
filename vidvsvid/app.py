@@ -14,8 +14,7 @@ def _message(title, text, details=None):
         from PySide6.QtWidgets import QApplication
 
         from . import dialogs
-        if QApplication.instance() is None:
-            QApplication(sys.argv)
+        app = QApplication.instance() or QApplication(sys.argv)      # held: an unreferenced one is deleted
         dialogs.message(None, title, text, details=details, kind="error")
     except Exception:  # noqa: BLE001
         print(title, text, file=sys.stderr)
@@ -48,8 +47,12 @@ def main(argv=None, on_ready=None):
     from PySide6.QtWidgets import QApplication
 
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-    from .canvas import make_surface_format
-    QSurfaceFormat.setDefaultFormat(make_surface_format())
+    no_engine = None                              # why libmpv could not be loaded (the canvas needs it too)
+    try:
+        from .canvas import make_surface_format
+        QSurfaceFormat.setDefaultFormat(make_surface_format())
+    except OSError as e:
+        no_engine = e                             # said below, once there is an app to show the message in
     app = QApplication(argv)
     locale.setlocale(locale.LC_NUMERIC, "C")      # libmpv requires this
     app.setApplicationName("VidVsVid")
@@ -84,6 +87,8 @@ def main(argv=None, on_ready=None):
     sys.excepthook = hook
 
     try:
+        if no_engine is not None:
+            raise no_engine
         from .window import MainWindow
     except OSError as e:
         log.error("libmpv missing: %s", e)

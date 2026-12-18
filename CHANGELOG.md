@@ -4,6 +4,14 @@ What changed in each version of VidVsVid (called VideoCompare up to 2.3), newest
 file for its "What's new" window, so every version keeps the same shape: a `## version - date` line, then at
 most five short `- **Name**: what it does for you` items. Smaller changes are covered by the last line.
 
+## 2.5.0 - 2026-12-18
+- **A fairer score**: a worse copy can't win anymore just because it was sharpened, made grainy, enlarged or given more contrast.
+- **No forced winner**: when versions can't be compared fairly, like HDR next to SDR, the score says why instead of guessing.
+- **Sessions keep missing videos**: a video that can't be found stays in your saved session and is back when its file is.
+- **TV recordings line up**: .ts and .m2ts files are now compared at exactly the same moment, not seconds apart.
+- **Safer installs and updates**: the installer leaves your own files alone, and a failed update keeps the app working.
+- General performance and stability improvements.
+
 ## 2.4.1 - 2026-12-06
 - **Help in one place**: the tour, user guide, shortcuts, What's new and About now sit together under Help in the menu.
 - **Easier-to-read installer**: the installer is dark on every page, with clearer wording and tick boxes.

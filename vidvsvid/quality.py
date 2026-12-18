@@ -1,34 +1,17 @@
-"""No-reference quality metering for versions of the same video.
+"""What is wrong with a picture (blocks, banding, halos, interlacing lines, grain), and the score and verdict made
+from that and from detail.py's "which one holds more detail".
 
-Every version is measured on its own (no original needed): sharpness & detail, blocking, banding, ringing and
-grain / noise, on the same tiles of the same frames. Because the versions show the same picture, the numbers can
-be compared directly and folded into a relative 0-100 score with a plain-language verdict."""
+The score is relative: it ranks the versions that are open together. Each pair is compared directly, so a third
+version can never turn the order of the other two around; where the evidence is too thin or pulls both ways, the
+versions tie. 100 stands for "nothing better here and no visible problems"."""
 import math
 
 import numpy as np
 
-from .analysis import IMMERKAER_SCALE, immerkaer, laplacian
+from . import detail
+from .analysis import IMMERKAER_SCALE, immerkaer
 
-# ------------------------------------------------------------------ tiles
-TILE_COLS, TILE_ROWS = 6, 4
-TILE_FRAC = 0.09                 # tile width as a fraction of the picture width
-
-
-def tile_boxes(w, h):
-    """Tile rectangles (x, y, size, size) in a w x h picture – the same normalised spots for every version."""
-    size = max(32, int(round(TILE_FRAC * w)))
-    size = min(size, h // 2, w // 2)
-    boxes = []
-    for r in range(TILE_ROWS):
-        for c in range(TILE_COLS):
-            cx = (c + 0.5) / TILE_COLS
-            cy = (r + 0.5) / TILE_ROWS
-            x = int(round(cx * w - size / 2))
-            y = int(round(cy * h - size / 2))
-            x = min(max(0, x), w - size)
-            y = min(max(0, y), h - size)
-            boxes.append((x, y, size, size))
-    return boxes
+NAN = float("nan")
 
 
 # ------------------------------------------------------------------ small image helpers
@@ -61,216 +44,269 @@ def _dilate(mask, r):
     return m > 0.5
 
 
-# ------------------------------------------------------------------ detail shared by two frames in a row
-MAX_MOTION = 3                   # px: movement between the two frames that is lined up before comparing them
+# ------------------------------------------------------------------ problems in one frame
+GRID = 8                         # codecs work in squares whose sides are a multiple of 8 pixels
+HIDDEN_BY_GRAIN = 2.5            # grain (sigma) above which blocks, stripes and halos can't be measured
 
 
-def _grad_lap(y):
-    """Forward differences (gx, gy) and the 4-neighbour Laplacian, all cropped to the same interior."""
-    gx = y[1:-1, 2:] - y[1:-1, 1:-1]
-    gy = y[2:, 1:-1] - y[1:-1, 1:-1]
-    return gx, gy, laplacian(y)
+def _grid_steps(y, at):
+    """Steps in calm areas on the codec's grid: (how much higher they are than next to it, pixels looked at), for
+    the grid starting at column `at`."""
+    e = np.abs(np.diff(y, axis=1))
+    near = (e[:, 1:-3] + e[:, 3:-1] + e[:, :-4] + e[:, 4:]) / 4
+    calm = near < 4
+    calm &= (near > .15) | (e[:, 2:-2] > 1.02) | (e[:, 2:-2] < .15)    # one code value is the finest step 8 bits have
+    s = np.clip(e[:, 2:-2] - near, -3, 3) * calm            # (a real edge on the grid counts for little)
+    n = s.shape[1] // GRID * GRID
+    num = s[:, :n].reshape(len(s), -1, GRID).sum((0, 1))
+    den = calm[:, :n].reshape(len(s), -1, GRID).sum((0, 1))
+    return np.roll(num, -(at - 3) % GRID), np.roll(den, -(at - 3) % GRID)
 
 
-def _best_shift(a, b, r=MAX_MOTION):
-    """Integer (dx, dy) within ±r that lines b up with a, judged on lightly smoothed pictures (grain has little
-    say there). Returns the shift and the overlapping crops of a and b."""
-    sa, sb = _box(a, 5), _box(b, 5)
-    h, w = a.shape
-    core = sa[r:h - r, r:w - r]
-    core = core - core.mean()
-    best, sh = -np.inf, (0, 0)
-    for dy in range(-r, r + 1):
-        for dx in range(-r, r + 1):
-            win = sb[r + dy:h - r + dy, r + dx:w - r + dx]
-            c = float(np.sum(core * (win - win.mean())))
-            if c > best:
-                best, sh = c, (dx, dy)
-    dx, dy = sh
-    return a[r:h - r, r:w - r], b[r + dy:h - r + dy, r + dx:w - r + dx]
+def _halos(y):
+    """How far the picture swings past both sides of clean, lone edges: one row per edge of (where it is, the swing
+    as a part of its height, the levels on its two sides)."""
+    u = max(.5, max(y.shape) / 1920)                          # the same part of the picture at every size
+    r3, r5, r13 = (max(1, int(round(v * u))) for v in (3, 5, 13))
+    out = []
+    cell = max(y.shape) / PLACES
+    for way, a in enumerate((y, y.T)):
+        step = np.zeros_like(a)
+        step[:, r3:-r3] = np.abs(a[:, 2 * r3:] - a[:, :-2 * r3])
+        peak = (step > 24) & (step >= np.roll(step, 1, 1)) & (step >= np.roll(step, -1, 1))
+        peak[:, :r13 + 2] = peak[:, -r13 - 2:] = False
+        ys, xs = np.nonzero(peak)
+        if len(ys) > 6000:
+            keep = np.linspace(0, len(ys) - 1, 6000).astype(int)
+            ys, xs = ys[keep], xs[keep]
+        if not len(ys):
+            continue
+        p = a[ys[:, None], xs[:, None] + np.arange(-r13, r13 + 1)]
+        left, right = p[:, :r13 - r5 - 1], p[:, r13 + r5 + 2:]
+        ml, mr = left.mean(1), right.mean(1)
+        high = np.abs(mr - ml)
+        calm = (left.std(1) < .06 * high + .5) & (right.std(1) < .06 * high + .5) & (high > 20)
+        if not calm.any():
+            continue
+        q = (p[calm] - ml[calm, None]) / (mr - ml)[calm, None]          # 0 -> 1 across the edge
+        before, after = q[:, r13 - r5 - 1:r13], q[:, r13 + 1:r13 + r5 + 2]
+        swing = .5 * (np.maximum(0, -before.min(1)) + np.maximum(0, after.max(1) - 1))
+        where = (way * PLACES + (ys[calm] / cell).astype(int)) * PLACES + (xs[calm] / cell).astype(int)
+        out.append(np.stack([where, swing, np.minimum(ml, mr)[calm], np.maximum(ml, mr)[calm]], 1))
+    return np.concatenate(out) if out else np.zeros((0, 4))
 
 
-def shared_detail(y1, y2):
-    """Edge and fine-texture power that two consecutive frames have IN COMMON (after lining up small motion).
-    Real picture detail is the same in both frames; grain / noise is new in every frame, so it averages out
-    here instead of being counted as detail. Returns (edge power, texture power) – either can come out slightly
-    below zero by chance."""
-    a, b = _best_shift(y1.astype(np.float64), y2.astype(np.float64))
-    ax, ay, al = _grad_lap(a)
-    bx, by, bl = _grad_lap(b)
-    return float(np.mean(ax * bx + ay * by)), float(np.mean(al * bl))
+def _combing(y):
+    """Interlacing lines per 1000 pixels: every second line belongs to another moment. Fine texture that is as
+    strong sideways does not count."""
+    def lines(v):
+        n = (len(v) - 3) // 2
+        a, b, c, d = v[:2 * n:2], v[1:2 * n + 1:2], v[2:2 * n + 2:2], v[3:2 * n + 3:2]
+        return float(np.mean(((b - a) * (b - c) > 60) & ((c - b) * (c - d) > 60) &
+                             (np.abs(a - c) < 8) & (np.abs(b - d) < 8))) * 1000
+    return max(0.0, lines(y) - 4 * lines(y.T))
 
 
-# ------------------------------------------------------------------ meters on one tile
-def tile_meters(y, scale=1.0, y_next=None):
-    """y: luma tile as float (0..255 scale, 10-bit steps allowed). scale = this version's width / widest width,
-    so detail measured on a lower-resolution version is expressed at the size the viewer sees it.
-    y_next: the same tile in the next frame – detail is then measured only on what both frames share, so grain
-    and noise do not count as detail (without it, a single frame's detail includes its grain)."""
-    y = y.astype(np.float64)
-    h, w = y.shape
-    gx = np.zeros_like(y)
-    gy = np.zeros_like(y)
+def _stripes(y):
+    """Banding in one patch: (pixels in wide flat steps, pixels that should be a smooth slope). A step of one
+    code value is the finest a plain 8-bit file can do and counts for little; higher steps count in full."""
+    gx, gy = np.zeros_like(y), np.zeros_like(y)
     gx[:, 1:] = y[:, 1:] - y[:, :-1]
     gy[1:, :] = y[1:, :] - y[:-1, :]
-    grad = np.hypot(gx, gy)
-    lstd = _local_std(y, 5)
-
-    # --- detail: edge and fine-texture power over the whole tile (pooled as power, see pool_version).
-    #     Edge power scales with 1/size², texture (Laplacian) power with 1/size⁴ when a picture is made smaller.
-    if y_next is not None and y_next.shape == y.shape and min(h, w) > 4 * MAX_MOTION + 8:
-        edge_pw, tex_pw = shared_detail(y, y_next)
-    else:
-        sx, sy, sl = _grad_lap(y)
-        edge_pw, tex_pw = float(np.mean(sx * sx + sy * sy)), float(np.mean(sl * sl))
-    edge_pw *= scale ** 2
-    tex_pw *= scale ** 4
-
-    # --- noise / grain: Immerkær estimate in calm areas (no edges)
-    calm = lstd < 3.0
-    k = immerkaer(y)
-    cm = calm[1:-1, 1:-1]
-    noise = float(IMMERKAER_SCALE * np.mean(np.abs(k[cm]))) if cm.sum() > 200 else float("nan")
-
-    # --- ringing / mosquito noise: extra high-frequency energy right next to strong edges compared with a
-    #     zone a little further out from the same edges (texture is the same in both, ringing decays)
-    strong = grad > 40.0                              # only real hard edges (titles, outlines, windows …)
-    ring = float("nan")
-    if strong.sum() > 20:
-        hp = np.abs(y - _box(y, 3))
-        d2, d5, d8, d12 = (_dilate(strong, r) for r in (2, 5, 8, 12))
-        calmish = lstd < 6.0                          # ignore textured surroundings – ringing shows on calm sides
-        z_near = d5 & ~d2 & calmish
-        z_far = d12 & ~d8 & calmish
-        if z_near.sum() > 120 and z_far.sum() > 120:
-            ring = max(0.0, float(np.mean(hp[z_near])) - float(np.mean(hp[z_far])))
-
-    # --- blocking: discontinuities on a regular 8 / 16-px grid compared with everywhere else
-    def grid_ratio(d):                      # d: mean abs step per column (or row) boundary
-        best = 1.0
-        for period in (8, 16):
-            if len(d) < period * 3:
-                continue
-            for phase in range(period):
-                on = d[phase::period]
-                off = np.delete(d, np.arange(phase, len(d), period))
-                if len(on) and len(off):
-                    best = max(best, float(np.mean(on) / max(np.mean(off), 1e-6)))
-        return best
-    # block steps are small; cap each step so a real hard edge on the grid (a bar edge, a title) is not mistaken
-    # for blocking
-    dcol = np.mean(np.minimum(np.abs(gx[:, 1:]), 8.0), axis=0)
-    drow = np.mean(np.minimum(np.abs(gy[1:, :]), 8.0), axis=1)
-    block = max(grid_ratio(dcol), grid_ratio(drow)) - 1.0
-
-    # --- banding: flat plateaus inside areas that are a gradient at a larger scale. Fine 8-bit steps, dither,
-    #     grain and 10-bit keep the fine gradient alive; visible banding shows up as wide flat bands.
-    smooth = _local_std(y, 9) < 2.0
     coarse = _box(y, 31)
-    cg = np.zeros_like(y)
-    cg[8:-8, 8:-8] = np.hypot(coarse[8:-8, 16:] - coarse[8:-8, :-16], coarse[16:, 8:-8] - coarse[:-16, 8:-8]) / 16.0
-    ramp = smooth & (cg > 0.06) & (cg < 1.5)          # a slope of ~1 code value per 16 px or steeper
-    ramp &= ~_dilate(grad > 6.0, 16)                  # not the flat sides of real edges (graphics, objects)
-    flat5 = _box((np.abs(gx) + np.abs(gy) > 0.12).astype(np.float64), 5) < 0.04
-    n_ramp = int(ramp.sum())
-    band = float((flat5 & ramp).sum()) / n_ramp * 100.0 if n_ramp > 600 else float("nan")
-    n_smooth = n_ramp
-
-    return {"edge_pw": edge_pw, "tex_pw": tex_pw, "noise": noise, "ring": ring, "block": block,
-            "band": band, "smooth_frac": n_smooth / float(h * w)}
-
-
-def frame_meters(y_full, scale=1.0, y_next=None):
-    """Meters for every tile of one frame (y_full: whole picture luma 0..255). Returns list of dicts.
-    y_next: the next frame (same size) – lets the detail meter ignore grain / noise (see tile_meters)."""
-    h, w = y_full.shape
-    if y_next is not None and y_next.shape != y_full.shape:
-        y_next = None
-    return [tile_meters(y_full[ty:ty + th, tx:tx + tw], scale,
-                        None if y_next is None else y_next[ty:ty + th, tx:tx + tw])
-            for tx, ty, tw, th in tile_boxes(w, h)]
+    slope = np.zeros_like(y)
+    slope[8:-8, 8:-8] = np.hypot(coarse[8:-8, 16:] - coarse[8:-8, :-16], coarse[16:, 8:-8] - coarse[:-16, 8:-8]) / 16
+    ramp = (_local_std(y, 9) < 2.0) & (slope > 0.06) & (slope < 1.5)
+    ramp &= ~_dilate(np.hypot(gx, gy) > 6.0, 16)                   # not the flat sides of real edges
+    n = int(ramp.sum())
+    if n <= 600:
+        return 0.0, 0
+    move = np.abs(gx) + np.abs(gy)
+    flat = (_box((move > 0.12).astype(np.float64), 5) < 0.04) & ramp
+    high = float(np.quantile(move[ramp], .99))
+    return float(flat.sum()) * min(1.0, max(0.25, (high - .6) / 1.4)), n
 
 
-def point_meters(frames, scale=1.0):
-    """Meters for one sample point from the consecutive frames decoded there: [tile dicts] for the first frame,
-    with detail measured on what the first two frames share."""
-    if not frames:
-        return []
-    return frame_meters(frames[0], scale, frames[1] if len(frames) > 1 else None)
+def problems(y, k=0, half=False, grid=(0, 0)):
+    """Everything measured on one frame (luma 0..255). grid: where the codec's squares start (x, y), None when the
+    picture was stretched after decoding."""
+    steps = [_grid_steps(v, at) for v, at in ((y, grid[0]), (y.T, grid[1]))] if grid else []
+    tiles = [y[b:b + s, a:a + s] for a, b, s in detail.boxes(y.shape[1], y.shape[0], k, half)]
+    calm = []
+    for t in tiles:
+        m = (_local_std(t, 5) < 3.0)[1:-1, 1:-1]
+        if m.sum() > 200:
+            calm.append(IMMERKAER_SCALE * float(np.mean(np.abs(immerkaer(t)[m]))))
+    return {"steps": steps, "halos": _halos(y), "combing": _combing(y), "stripes": [_stripes(t) for t in tiles],
+            "speckle": float(np.median(calm)) if calm else NAN}
 
 
-def thumb(y_full, w=64, h=36):
-    """Tiny normalised thumbnail – used to check that two versions show the same frame."""
-    H, W = y_full.shape
-    ys = (np.arange(h + 1) * H / h).astype(int)
-    xs = (np.arange(w + 1) * W / w).astype(int)
-    c = np.cumsum(np.cumsum(np.pad(y_full.astype(np.float64), ((1, 0), (1, 0))), 0), 1)
-    t = (c[ys[1:]][:, xs[1:]] - c[ys[:-1]][:, xs[1:]] - c[ys[1:]][:, xs[:-1]] + c[ys[:-1]][:, xs[:-1]])
-    t /= np.outer(np.diff(ys), np.diff(xs))
-    t = t - t.mean()
-    return t / max(t.std(), 1.0)
+def grain(patches):
+    """Grain / noise (sigma, 8-bit code values): what changes from frame to frame, in the calmest patches."""
+    v = sorted(t["grain"] for t in patches)
+    return math.sqrt(max(0.0, float(np.median(v[:max(1, len(v) // 2)])))) if v else NAN
 
 
-# ------------------------------------------------------------------ pooling + score
-def _pool(values, how="median"):
-    v = np.asarray([x for x in values if x == x], dtype=np.float64)
-    if not len(v):
-        return float("nan")
-    return float(np.median(v)) if how == "median" else float(np.mean(v))
-
-
-def pool_version(samples):
-    """samples: list (per frame) of lists (per tile) of meter dicts -> pooled meters for one version."""
-    tiles = [t for fr in samples for t in fr]
-    if not tiles:
+def pool_version(samples, noise=None):
+    """samples: problems() of every sample point. noise: grain() of the version (None: estimated from single
+    frames) -> one reading per problem; NaN = can't be measured on this picture."""
+    if not samples:
         return None
-    out = {}
-    for key in ("noise", "ring", "block"):
-        out[key] = _pool([t[key] for t in tiles])
-    # detail: average power over all tiles, then back to amplitude (a median would be decided by flat tiles)
-    out["sharp"] = math.sqrt(max(0.0, _pool([t["edge_pw"] for t in tiles], "mean")))
-    out["texture"] = math.sqrt(max(0.0, _pool([t["tex_pw"] for t in tiles], "mean")))
-    # banding only where the picture actually has smooth areas; weight tiles by how smooth they are
-    bt = [(t["band"], t["smooth_frac"]) for t in tiles if t["band"] == t["band"] and t["smooth_frac"] > 0.05]
-    if bt:
-        vals = np.array([b for b, _ in bt])
-        wts = np.array([s for _, s in bt])
-        out["band"] = float(np.sum(vals * wts) / np.sum(wts))
-    else:
-        out["band"] = float("nan")
+    if noise is None or noise != noise:
+        noise = _median([s["speckle"] for s in samples])
+    block = NAN
+    if samples[0]["steps"]:
+        block = 0.0
+        for axis in (0, 1):
+            num, den = (sum(s["steps"][axis][j] for s in samples) for j in (0, 1))
+            if den.min() > 500:
+                p = num / den                                  # [0] is on the grid, the others are beside it
+                block = max(block, float(p[0] - np.mean(p[1:])) if p[0] >= p.max() else 0.0)
+    halos = np.concatenate([s["halos"] + [k * 2 * PLACES ** 2, 0, 0, 0] for k, s in enumerate(samples)])
+    flat, ramp = (sum(v[j] for s in samples for v in s["stripes"]) for j in (0, 1))
+    out = {"noise": noise, "block": block, "band": flat / ramp * 100 if ramp > 3000 else NAN,
+           "ring": float(np.median(halos[:, 1])) if len(halos) >= 60 else NAN, "halos": halos,
+           "comb": _median([s["combing"] for s in samples])}
+    if noise > HIDDEN_BY_GRAIN:
+        out.update(block=NAN, band=NAN, ring=NAN, comb=NAN)
     return out
 
 
-# weights: how many points each problem may cost at most
-MAX_DETAIL, MAX_BLOCK, MAX_BAND, MAX_RING = 45.0, 25.0, 20.0, 10.0
+def _median(v):
+    v = [x for x in v if x == x]
+    return float(np.median(v)) if v else NAN
 
 
-def score(pooled):
-    """pooled: {slot: meters}. Returns {slot: dict(score, parts, detail_rel)} – a relative 0-100 score."""
+# ------------------------------------------------------------------ the score
+PLACES = 320                     # edges within 1/320 of the picture's long side are the same edge
+MAX_BLOCK, MAX_BAND, MAX_RING, MAX_COMB = 15.0, 12.0, 12.0, 20.0      # points each problem may cost at most
+DETAIL_POINTS = 80.0             # points for one halving of the detail that can be seen
+EDGE_POINTS = 1.5                # stronger edges alone are never worth a win: less than SAME_WITHIN
+UNSURE = 1.5                     # points by which two readings of the same problem can differ by chance
+SAME_WITHIN = 2.0                # points: closer than this, two versions "look about the same"
+PROBLEMS = (("block", "compression artifacts", "fewer"), ("band", "banding", "less"), ("ring", "ringing", "less"),
+            ("comb", "interlacing lines", "fewer"))
+
+
+def costs(m):
+    """Points each problem costs a version (NaN: can't be measured)."""
+    def c(v, free, per, most):
+        return v if v != v else min(most, max(0.0, v - free) * per)
+    return {"block": c(m["block"], .22, 20, MAX_BLOCK), "band": c(m["band"], 8, .3, MAX_BAND),
+            "ring": c(m["ring"], .1, 40, MAX_RING), "comb": c(m["comb"], 2, .6, MAX_COMB)}
+
+
+def _under_grain(step, more):
+    """What a block step still measures with that much more grain (sigma) on top of it."""
+    if not more > 0 or not step > 0:
+        return step
+    s = math.sqrt(2) * more
+    return s * math.sqrt(2 / math.pi) * (math.exp(-step * step / (2 * s * s)) - 1) + step * math.erf(step / s / math.sqrt(2))
+
+
+def _per_place(halos):
+    """One row per place: its edges' mean."""
+    halos = halos[np.argsort(halos[:, 0], kind="stable")]
+    where, first, n = np.unique(halos[:, 0], return_index=True, return_counts=True)
+    return where, np.add.reduceat(halos[:, 1:], first, 0) / n[:, None]
+
+
+def _ring_points(ma, mb):
+    """Points a is ahead for weaker halos. Only edges that both versions have are compared (bright outlines or
+    subtitles can be drawn into one), and only as far as one's halos are stronger than the other's."""
+    if "halos" not in ma or "halos" not in mb or ma["ring"] != ma["ring"] or mb["ring"] != mb["ring"]:
+        return 0.0
+    (wa, a), (wb, b) = _per_place(ma["halos"]), _per_place(mb["halos"])
+    _w, i, j = np.intersect1d(wa, wb, assume_unique=True, return_indices=True)
+    a, b = a[i], b[j]
+    levels = np.concatenate([a[:, 1:], b[:, 1:]], 1)
+    end = np.min([np.abs(levels - v) for v in (0, 16, 235, 255)], 0).min(1) < 2
+    cut = end & (np.abs(a[:, 1:] - b[:, 1:]).max(1) > 5)       # more contrast cut these off, and their halos with it
+    a, b = a[~cut, 0], b[~cut, 0]
+    if len(a) < 40:
+        return 0.0
+    a, b = float(np.median(a)), float(np.median(b))
+    more = max(0.0, b - 1.25 * a - .02) - max(0.0, a - 1.25 * b - .02)
+    return min(MAX_RING, max(-MAX_RING, 120 * more))
+
+
+def _pair_points(ma, mb, d):
+    """{part: points a is ahead of b}."""
+    grain = [0.0 if m["noise"] != m["noise"] else m["noise"] for m in (ma, mb)]
+    more = math.sqrt(abs(grain[0] ** 2 - grain[1] ** 2))
+    # squares are weaker under grain without being gone: the cleaner version is read as if it had the same grain
+    ca = costs({**ma, "block": _under_grain(ma["block"], more if grain[1] > grain[0] else 0)})
+    cb = costs({**mb, "block": _under_grain(mb["block"], more if grain[0] > grain[1] else 0)})
+    out = {"detail": DETAIL_POINTS * d["detail"]}
+    for key in ca:
+        both = ca[key] == ca[key] and cb[key] == cb[key]       # what one version hides in grain counts for neither
+        d_key = cb[key] - ca[key] if both else 0.0
+        out[key] = math.copysign(max(0.0, abs(d_key) - UNSURE), d_key)
+    if out["block"] * out["detail"] < 0:                       # softening a picture wipes out faint squares along with
+        left = max(0.0, abs(out["block"]) - abs(out["detail"]))                     # its detail: no reward for that
+        out["block"] = math.copysign(left, out["block"])
+    out["ring"] = _ring_points(ma, mb)
+    crisp = d["edges"] * (out["ring"] * d["edges"] >= 0)       # stronger edges with halos: sharpened, no credit
+    others = sum(out[k] for k in ("detail", "block", "band", "ring", "comb"))
+    room = max(0.0, EDGE_POINTS - max(0.0, math.copysign(1, crisp) * others))          # nor do they tip a small lead
+    out["edges"] = min(room, max(-room, 8 * crisp))
+    return out
+
+
+def score(pooled, pairs=None):
+    """pooled: {version: pool_version()}, pairs: {(a, b): detail.compare()}. Returns {version: {"score": 0-100,
+    "raw": points behind the best (what ties and the winner are judged by), "detail_rel": detail against the most
+    detailed version (1 = the most), "parts": points each problem costs, "stronger": how much stronger its edges
+    are than the others' (halvings) without more detail behind them}}."""
     slots = [s for s, m in pooled.items() if m]
     if not slots:
         return {}
-    detail = {}
+    ahead = {s: {} for s in slots}
+    for (a, b), d in (pairs or {}).items():
+        if a in ahead and b in ahead:
+            p = _pair_points(pooled[a], pooled[b], d)
+            ahead[a][b] = {**p, "_edges": d["edges"]}
+            ahead[b][a] = {k: -v for k, v in ahead[a][b].items()}
+    parts = ("detail", "block", "band", "ring", "comb", "edges")
+
+    def mean(s, key):
+        return sum(p[key] for p in ahead[s].values()) / len(slots)
+    total = {s: sum(mean(s, k) for k in parts) for s in slots}
+    order = sorted(slots, key=lambda s: -total[s])
+    raw = {s: total[order[0]] - total[s] for s in slots}
+    for i, hi in enumerate(order):
+        for j in range(i + 1, len(order)):
+            direct = ahead[hi].get(order[j])
+            if direct and sum(direct[k] for k in parts) < SAME_WITHIN:
+                # side by side it is not behind: the rest of the field must not decide between these two
+                group = [o for o in order if raw[hi] - 1e-9 <= raw[o] <= raw[order[j]] + 1e-9]
+                level = 0.0 if i == 0 else sum(raw[o] for o in group) / len(group)
+                raw.update({o: level for o in group})
+    own = {s: costs(pooled[s]) for s in slots}                 # (NaN: can't be measured)
+    base = sum(v for v in own[order[0]].values() if v == v)
+    most = max(mean(s, "detail") + 2 * mean(s, "edges") for s in slots)
+    out = {}
     for s in slots:
-        m = pooled[s]
-        detail[s] = math.sqrt(max(m["sharp"], 1e-6) * max(m["texture"], 1e-6))
-    best = max(detail.values())
-    res = {}
-    for s in slots:
-        m = pooled[s]
-        rel = detail[s] / best if best > 0 else 1.0
-        p_detail = min(MAX_DETAIL, MAX_DETAIL * (1 - rel) * 1.6)
-        p_block = min(MAX_BLOCK, max(0.0, m["block"] - 0.12) * 30.0) if m["block"] == m["block"] else 0.0
-        p_band = min(MAX_BAND, max(0.0, m["band"] - 5.0) * 0.4) if m["band"] == m["band"] else 0.0
-        p_ring = min(MAX_RING, max(0.0, m["ring"] - 0.05) * 12.0) if m["ring"] == m["ring"] else 0.0
-        total = 100.0 - p_detail - p_block - p_band - p_ring
-        res[s] = {"score": max(0.0, total), "detail_rel": rel,
-                  "parts": {"detail": p_detail, "block": p_block, "band": p_band, "ring": p_ring}}
-    return res
+        behind = most - mean(s, "detail") - 2 * mean(s, "edges")
+        out[s] = {"score": 100.0 * math.exp(-(base + raw[s]) / 90), "raw": raw[s], "total": total[s],
+                  "detail_rel": 2 ** (-behind / 40), "parts": {"detail": behind, **own[s]},
+                  "lead": {o: {k: p[k] for k in parts} for o, p in ahead[s].items()},
+                  "stronger": mean(s, "_edges") * len(slots) / max(1, len(slots) - 1)}
+    return out
 
 
-SAME_WITHIN = 2.0                # points: closer than this, two versions "look about the same"
-PROBLEMS = (("block", "compression artifacts", "fewer"), ("band", "banding", "less"), ("ring", "ringing", "less"))
+def winner(scores):
+    """The version that looks better than every other one, or None when the first two look about the same."""
+    if len(scores) < 2:
+        return None
+    order = sorted(scores, key=lambda s: _behind(scores, s))
+    return order[0] if _behind(scores, order[1]) >= SAME_WITHIN else None
+
+
+def _behind(scores, s):
+    """Points a version is behind the best one."""
+    v = scores[s]
+    return v["raw"] if "raw" in v else max(x["score"] for x in scores.values()) - v["score"]
 
 
 def _and(parts):
@@ -284,28 +320,29 @@ def verdict(pooled, scores, names):
     cards and in the rows, so none are repeated here."""
     if len(scores) < 2:
         return "Open at least two versions to compare."
-    order = sorted(scores, key=lambda s: scores[s]["score"], reverse=True)
-    a, b = order[0], order[1]
-    gap = scores[a]["score"] - scores[b]["score"]
+    order = sorted(scores, key=lambda s: (_behind(scores, s), -scores[s]["score"]))
+    a, b, last = order[0], order[1], order[-1]
+    gap = _behind(scores, b)
     pa, pb = pooled[a], pooled[b]
     rel_a, rel_b = scores[a]["detail_rel"], scores[b]["detail_rel"]   # winner vs runner-up, not vs the sharpest
     fewer, more = [], []
+    lead = scores[a].get("lead", {}).get(b)
     for key, word, less in PROBLEMS:
-        diff = scores[b]["parts"][key] - scores[a]["parts"][key]
+        if lead is not None:                                   # as these two were judged side by side
+            diff = lead[key] * 3                               # (what could be chance is taken off already)
+        else:
+            diff = scores[b]["parts"].get(key, 0.0) - scores[a]["parts"].get(key, 0.0)
         if diff >= 1.5:
             fewer.append(f"{less} {word}")
         elif diff <= -1.5:
             more.append(f"more {word}")
-    sharper = rel_a > 0 and rel_b > 0 and rel_b / rel_a < 0.97
     why = ""
-    if sharper:
+    if rel_a > 0 and rel_b > 0 and rel_b / rel_a < 0.97:
         why = ": it is sharper" + (", with " + _and(fewer) if fewer else "")
     elif fewer:
         why = ": it has " + _and(fewer)
-    last = order[-1] if len(order) > 2 else None
-    if last is not None and scores[a]["score"] - scores[last]["score"] < SAME_WITHIN:
+    if _behind(scores, last) < SAME_WITHIN:
         out = f"{_and(names[s] for s in order)} look about the same."
-        last = None
     elif gap < SAME_WITHIN:
         out = f"{names[a]} and {names[b]} look about the same."
     else:
@@ -313,13 +350,16 @@ def verdict(pooled, scores, names):
         out = f"{names[a]} looks {how} better than {names[b]}{why}."
         if more:
             out += f" It does have {_and(more)}."
+    crisp = max(order, key=lambda s: scores[s].get("stronger", 0.0))
+    if scores[crisp].get("stronger", 0.0) > .12 and not (crisp == a and gap >= SAME_WITHIN):
+        out += f" {names[crisp]} has stronger edges, but not more detail: that can be a sharpening filter."
     na, nb = pa.get("noise"), pb.get("noise")
     if na == na and nb == nb and max(na, nb) > 0.6:
         if na > nb * 1.4:
             out += f" {names[a]} is grainier."
         elif nb > na * 1.4:
             out += f" {names[b]} is grainier."
-    if last is not None:
+    if len(order) > 2 and _behind(scores, last) - _behind(scores, order[-2]) >= SAME_WITHIN:
         out += f" {names[last]} comes last."
     return out
 

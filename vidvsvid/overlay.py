@@ -122,7 +122,7 @@ class Overlay(QWidget):
         tags = []
         if c.channel:
             tags.append(f"Channel {CHANNEL_SHORT[c.channel]}")
-        if c.enhance:
+        if c.enhance and c.effective_layout() != "diff":       # the difference view is drawn without it
             tags.append(f"Artifacts: {ENHANCE_SHORT[c.enhance]} ×{c.enh_gain:g}")
         st = self.status_lookup()
         if st:
@@ -371,7 +371,16 @@ class Overlay(QWidget):
             self._text_chip(p, r + 8, y + pad - 1, label, max(60, w - 160), theme.TEXT)
             g = c.slot_geom(cell.rect, cell.a)
             if g:
-                self._bottom_chip(p, x, y, w, h, None, f"{g[3] * 100:.0f}%  ·  Black = identical")
+                self._bottom_chip(p, x, y, w, h, None, f"{g[3] * 100:.0f}%  ·  {self._diff_legend(cell)}")
+
+    def _diff_legend(self, cell):
+        """What the colours of the chosen difference style mean."""
+        a, b = theme.SLOT_NAMES[cell.a], theme.SLOT_NAMES[cell.b]
+        if self.canvas.diff_style == 2:
+            return f"Red = {a} brighter, blue = {b} brighter, dark = same brightness"
+        if self.canvas.diff_style == 3:
+            return f"Red = different, over a dimmed {a}"
+        return "Black = identical"
 
     def _wipe_label_pos(self, c, cell, f0, k, L):
         rx, ry, rw, rh = cell.rect
