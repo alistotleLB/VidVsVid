@@ -145,7 +145,7 @@ def _outlined(a, view, k, n):
 
 
 def test_a_near_tie_shows_no_winner_on_the_cards(qapp):
-    """81.4 and 80.9 both read 81 and the verdict says "about the same": no outline, no badge."""
+    """81.4 and 80.9 both read 81 and the verdict says "too close to call": no outline, no badge."""
     v = widgets.ScoreView()
     v.resize(420, 100)
     v.set_result(score_result({0: 81.4, 1: 80.9}, 0))
@@ -153,7 +153,7 @@ def test_a_near_tie_shows_no_winner_on_the_cards(qapp):
     for k in range(2):
         assert not _outlined(a, v, k, 2), k
         assert near(_corner(a, card_rect(v, k, 2)), theme.SLOT_COLORS[k], 30).sum() <= OUTLINE_ONLY
-    v.set_result(score_result({0: 84.0, 1: 80.9}, 0))           # 3 points apart: the verdict names A
+    v.set_result(score_result({0: 86.0, 1: 80.9}, 0))           # 5 points apart: the verdict names A
     a = pixels(v)
     assert _outlined(a, v, 0, 2) and not _outlined(a, v, 1, 2)
     assert near(_corner(a, card_rect(v, 0, 2)), theme.SLOT_COLORS[0], 30).sum() >= 150

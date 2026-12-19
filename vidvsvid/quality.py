@@ -31,22 +31,17 @@ def _local_std(a, k):
     return np.sqrt(np.maximum(v, 0))
 
 
-def _dilate(mask, r):
-    """Square dilation by r pixels (separable: box-sum > 0)."""
-    if r <= 0:
-        return mask.copy()
-    m = mask.astype(np.float64)
-    k = 2 * r + 1
-    c = np.cumsum(np.pad(m, ((0, 0), (r + 1, r))), axis=1)
-    m = c[:, k:] - c[:, :-k]
-    c = np.cumsum(np.pad(m, ((r + 1, r), (0, 0))), axis=0)
-    m = c[k:, :] - c[:-k, :]
-    return m > 0.5
-
-
 # ------------------------------------------------------------------ problems in one frame
 GRID = 8                         # codecs work in squares whose sides are a multiple of 8 pixels
-HIDDEN_BY_GRAIN = 2.5            # grain (sigma) above which blocks, stripes and halos can't be measured
+HIDDEN_BY_GRAIN = 2.5            # grain (sigma) above which blocks and halos can't be measured
+FINEST = 1.2                     # the finest step 8 bits have: 1, or 255/219 in a picture that uses 16 to 235
+DRAWN = 12.0                     # a step this high in a calm place was drawn there: the tiles of a game, a chart
+SQUARE = 48                      # false lines are looked for in squares of this many pixels
+ROUGHER = 2.25, 200              # how rough and how strong they are at least: pure noise has 2.1, a filmed picture about 1
+WILD = 1.9, 800                  # the same for lines far stronger than any grain (sigma 25 and up)
+PATTERN = 2.7, .35               # rougher than this, or repeating itself better: a fine pattern, not false lines
+CALM = .5, 600                   # contrast a calm place has at most: that part of the lines' strength, and this much
+CELLS = 40                       # contrast is noted in this many cells along the picture's long side
 
 
 def _grid_steps(y, at):
@@ -55,8 +50,10 @@ def _grid_steps(y, at):
     e = np.abs(np.diff(y, axis=1))
     near = (e[:, 1:-3] + e[:, 3:-1] + e[:, :-4] + e[:, 4:]) / 4
     calm = near < 4
-    calm &= (near > .15) | (e[:, 2:-2] > 1.02) | (e[:, 2:-2] < .15)    # one code value is the finest step 8 bits have
-    s = np.clip(e[:, 2:-2] - near, -3, 3) * calm            # (a real edge on the grid counts for little)
+    calm &= (near > .15) | (e[:, 2:-2] > FINEST) | (e[:, 2:-2] < .15)  # (a plain slope in 8 bits is made of such steps)
+    drawn = np.pad(e[:, 2:-2] - near >= DRAWN, ((0, 0), (2, 2)))
+    calm &= ~(drawn[:, 2:-2] | drawn[:, 1:-3] | drawn[:, 3:-1] | drawn[:, :-4] | drawn[:, 4:])
+    s = np.clip(e[:, 2:-2] - near, -3, 3) * calm            # (a high step on the grid counts for little)
     n = s.shape[1] // GRID * GRID
     num = s[:, :n].reshape(len(s), -1, GRID).sum((0, 1))
     den = calm[:, :n].reshape(len(s), -1, GRID).sum((0, 1))
@@ -64,13 +61,11 @@ def _grid_steps(y, at):
 
 
 def _halos(y):
-    """How far the picture swings past both sides of clean, lone edges: one row per edge of (where it is, the swing
-    as a part of its height, the levels on its two sides)."""
+    """How far the picture swings past both sides of clean, lone edges, as a part of their height."""
     u = max(.5, max(y.shape) / 1920)                          # the same part of the picture at every size
     r3, r5, r13 = (max(1, int(round(v * u))) for v in (3, 5, 13))
     out = []
-    cell = max(y.shape) / PLACES
-    for way, a in enumerate((y, y.T)):
+    for a in (y, y.T):
         step = np.zeros_like(a)
         step[:, r3:-r3] = np.abs(a[:, 2 * r3:] - a[:, :-2 * r3])
         peak = (step > 24) & (step >= np.roll(step, 1, 1)) & (step >= np.roll(step, -1, 1))
@@ -90,10 +85,8 @@ def _halos(y):
             continue
         q = (p[calm] - ml[calm, None]) / (mr - ml)[calm, None]          # 0 -> 1 across the edge
         before, after = q[:, r13 - r5 - 1:r13], q[:, r13 + 1:r13 + r5 + 2]
-        swing = .5 * (np.maximum(0, -before.min(1)) + np.maximum(0, after.max(1) - 1))
-        where = (way * PLACES + (ys[calm] / cell).astype(int)) * PLACES + (xs[calm] / cell).astype(int)
-        out.append(np.stack([where, swing, np.minimum(ml, mr)[calm], np.maximum(ml, mr)[calm]], 1))
-    return np.concatenate(out) if out else np.zeros((0, 4))
+        out.append(.5 * (np.maximum(0, -before.min(1)) + np.maximum(0, after.max(1) - 1)))
+    return np.concatenate(out) if out else np.zeros(0)
 
 
 def _combing(y):
@@ -107,24 +100,48 @@ def _combing(y):
     return max(0.0, lines(y) - 4 * lines(y.T))
 
 
-def _stripes(y):
-    """Banding in one patch: (pixels in wide flat steps, pixels that should be a smooth slope). A step of one
-    code value is the finest a plain 8-bit file can do and counts for little; higher steps count in full."""
-    gx, gy = np.zeros_like(y), np.zeros_like(y)
-    gx[:, 1:] = y[:, 1:] - y[:, :-1]
-    gy[1:, :] = y[1:, :] - y[:-1, :]
-    coarse = _box(y, 31)
-    slope = np.zeros_like(y)
-    slope[8:-8, 8:-8] = np.hypot(coarse[8:-8, 16:] - coarse[8:-8, :-16], coarse[16:, 8:-8] - coarse[:-16, 8:-8]) / 16
-    ramp = (_local_std(y, 9) < 2.0) & (slope > 0.06) & (slope < 1.5)
-    ramp &= ~_dilate(np.hypot(gx, gy) > 6.0, 16)                   # not the flat sides of real edges
-    n = int(ramp.sum())
-    if n <= 600:
-        return 0.0, 0
-    move = np.abs(gx) + np.abs(gy)
-    flat = (_box((move > 0.12).astype(np.float64), 5) < 0.04) & ramp
-    high = float(np.quantile(move[ramp], .99))
-    return float(flat.sum()) * min(1.0, max(0.25, (high - .6) / 1.4)), n
+def _rough_squares(y):
+    """Squares that are rougher from pixel to pixel than even pure noise. No filmed picture is, and neither is its grain:
+    it is what a sharpening filter at full strength does, which turns every faint step between two shades into a pair of
+    strong lines. Fine patterns that belong to the picture (dither, a mesh, an LED wall) are as rough but regular: they
+    don't count. One row per square: (how strong, then nine places in it as rows * CELLS + columns of _contrast)."""
+    def stick_out(a):                                        # how far each pixel is from the mean of its four neighbours
+        return a[1:-1, 1:-1] - (a[:-2, 1:-1] + a[2:, 1:-1] + a[1:-1, :-2] + a[1:-1, 2:]) / 4
+    once = stick_out(y)
+    twice = stick_out(once)
+    once = once[1:-1, 1:-1]
+    r, c = (v // SQUARE for v in once.shape)
+    if not r or not c:
+        return 0, np.zeros((0, 10))
+    once, twice = (v[:r * SQUARE, :c * SQUARE].reshape(r, SQUARE, c, SQUARE) for v in (once, twice))
+    power, again = ((v ** 2).mean((1, 3)) for v in (once, twice))
+    ys, xs = np.nonzero(np.any([(again > rough * power) & (power > strong) for rough, strong in (ROUGHER, WILD)], 0))
+    odd = (again[ys, xs] < PATTERN[0] * power[ys, xs]) & (_repeat(once.transpose(0, 2, 1, 3)[ys, xs]) < PATTERN[1])
+    if 2 * odd.sum() < len(odd):                             # mostly a pattern: what is left over is its rim
+        odd[:] = False
+    ys, xs = ys[odd], xs[odd]
+    at = [((ys + a) * SQUARE + 2) * CELLS // max(y.shape) * CELLS + ((xs + b) * SQUARE + 2) * CELLS // max(y.shape)
+          for a in (1 / 6, 1 / 2, 5 / 6) for b in (1 / 6, 1 / 2, 5 / 6)]
+    return r * c, np.stack([power[ys, xs], *at], 1)
+
+
+def _repeat(squares):
+    """How well each square matches itself moved by 2 to 8 pixels: near 1 for a regular pattern, near 0 for noise."""
+    k = np.minimum(np.arange(SQUARE), SQUARE - np.arange(SQUARE))
+    k = np.maximum.outer(k, k)
+    same = np.fft.irfft2(np.abs(np.fft.rfft2(squares)) ** 2, s=(SQUARE, SQUARE))
+    return same[:, (k >= 2) & (k <= 8)].max(1) / np.maximum(same[:, 0, 0], 1e-9)
+
+
+def _contrast(y):
+    """How much the picture varies (mean square, code values) in each of its CELLS x CELLS places."""
+    ys, xs = (np.arange(n) * CELLS // max(y.shape) for n in y.shape)
+    first = [np.flatnonzero(np.diff(v, prepend=-1)) for v in (ys, xs)]
+    n = np.outer(*(np.diff(f, append=len(v)) for f, v in zip(first, (ys, xs))))
+    m, q = (np.add.reduceat(np.add.reduceat(v, first[0], 0, dtype=np.float64), first[1], 1) / n for v in (y, y * y))
+    out = np.zeros((CELLS, CELLS))
+    out[np.ix_(ys[first[0]], xs[first[1]])] = q - m * m
+    return out.ravel()
 
 
 def problems(y, k=0, half=False, grid=(0, 0)):
@@ -137,7 +154,8 @@ def problems(y, k=0, half=False, grid=(0, 0)):
         m = (_local_std(t, 5) < 3.0)[1:-1, 1:-1]
         if m.sum() > 200:
             calm.append(IMMERKAER_SCALE * float(np.mean(np.abs(immerkaer(t)[m]))))
-    return {"steps": steps, "halos": _halos(y), "combing": _combing(y), "stripes": [_stripes(t) for t in tiles],
+    return {"steps": steps, "halos": _halos(y), "combing": _combing(y),
+            "rough": _rough_squares(y), "contrast": _contrast(y),
             "speckle": float(np.median(calm)) if calm else NAN}
 
 
@@ -162,13 +180,13 @@ def pool_version(samples, noise=None):
             if den.min() > 500:
                 p = num / den                                  # [0] is on the grid, the others are beside it
                 block = max(block, float(p[0] - np.mean(p[1:])) if p[0] >= p.max() else 0.0)
-    halos = np.concatenate([s["halos"] + [k * 2 * PLACES ** 2, 0, 0, 0] for k, s in enumerate(samples)])
-    flat, ramp = (sum(v[j] for s in samples for v in s["stripes"]) for j in (0, 1))
-    out = {"noise": noise, "block": block, "band": flat / ramp * 100 if ramp > 3000 else NAN,
-           "ring": float(np.median(halos[:, 1])) if len(halos) >= 60 else NAN, "halos": halos,
-           "comb": _median([s["combing"] for s in samples])}
+    halos = np.concatenate([s["halos"] for s in samples])
+    out = {"noise": noise, "block": block,
+           "ring": float(np.median(halos)) if len(halos) >= 60 else NAN,
+           "comb": _median([s["combing"] for s in samples]),
+           "rough": [s["rough"] for s in samples], "contrast": [s["contrast"] for s in samples]}
     if noise > HIDDEN_BY_GRAIN:
-        out.update(block=NAN, band=NAN, ring=NAN, comb=NAN)
+        out.update(block=NAN, ring=NAN, comb=NAN)
     return out
 
 
@@ -178,22 +196,28 @@ def _median(v):
 
 
 # ------------------------------------------------------------------ the score
-PLACES = 320                     # edges within 1/320 of the picture's long side are the same edge
-MAX_BLOCK, MAX_BAND, MAX_RING, MAX_COMB = 15.0, 12.0, 12.0, 20.0      # points each problem may cost at most
+MAX_BLOCK = MAX_BAND = 24.0      # points compression artifacts and banding may cost at most: nothing is worse to look at
+FALSE = 15.0                     # points for squares and steps from which on they pass for detail
+PATCHY = .3, .6, 20.0            # texture wiped out in pieces: how uneven it must be, where the full points are reached
+OWNER = .1, .5                   # and how sure it must be which of the two versions is the uneven one
+FLATS = 5.0                      # points per percent of the picture that is broken into flat pieces
+MAX_RING, MAX_COMB = 12.0, 20.0  # (halos are shown, not scored: a clean sharpener makes them too)
 DETAIL_POINTS = 80.0             # points for one halving of the detail that can be seen
-EDGE_POINTS = 1.5                # stronger edges alone are never worth a win: less than SAME_WITHIN
+MAX_LINES = 25.0                 # points for false lines: they ruin the whole picture
 UNSURE = 1.5                     # points by which two readings of the same problem can differ by chance
-SAME_WITHIN = 2.0                # points: closer than this, two versions "look about the same"
-PROBLEMS = (("block", "compression artifacts", "fewer"), ("band", "banding", "less"), ("ring", "ringing", "less"),
-            ("comb", "interlacing lines", "fewer"))
+SAME_WITHIN = 4.0                # points: closer than this, it is too close to call
+SURE = 8.0                       # points: from here on the better one is clearly better, below it probably is
+PARTS = ("detail", "block", "band", "comb", "lines")
+PROBLEMS = (("block", "compression artifacts", "fewer"), ("band", "banding", "less"),
+            ("comb", "interlacing lines", "fewer"), ("lines", "false lines", "fewer"))
 
 
 def costs(m):
-    """Points each problem costs a version (NaN: can't be measured)."""
+    """Points each problem that can be read off one version alone costs it (NaN: can't be measured)."""
     def c(v, free, per, most):
         return v if v != v else min(most, max(0.0, v - free) * per)
-    return {"block": c(m["block"], .22, 20, MAX_BLOCK), "band": c(m["band"], 8, .3, MAX_BAND),
-            "ring": c(m["ring"], .1, 40, MAX_RING), "comb": c(m["comb"], 2, .6, MAX_COMB)}
+    return {"block": c(m["block"], .22, 20, 4 * MAX_BLOCK), "ring": c(m["ring"], .1, 40, MAX_RING),
+            "comb": c(m["comb"], 2, .6, MAX_COMB)}
 
 
 def _under_grain(step, more):
@@ -204,52 +228,61 @@ def _under_grain(step, more):
     return s * math.sqrt(2 / math.pi) * (math.exp(-step * step / (2 * s * s)) - 1) + step * math.erf(step / s / math.sqrt(2))
 
 
-def _per_place(halos):
-    """One row per place: its edges' mean."""
-    halos = halos[np.argsort(halos[:, 0], kind="stable")]
-    where, first, n = np.unique(halos[:, 0], return_index=True, return_counts=True)
-    return where, np.add.reduceat(halos[:, 1:], first, 0) / n[:, None]
+def _charged(ma, mb, d):
+    """Points two versions lose next to each other: ((sharp squares, wiped-out texture, banding) of a, the same of b)."""
+    def part(v, lo, full):
+        return min(1.0, max(0.0, (v - lo) / (full - lo)))
+    grain = [0.0 if m["noise"] != m["noise"] else m["noise"] for m in (ma, mb)]
+    more = math.sqrt(abs(grain[0] ** 2 - grain[1] ** 2))
+    # squares are weaker under grain without being gone: the cleaner version is read as if it had the same grain
+    grid = []
+    for m, o, g in zip((ma, mb), (mb, ma), grain):
+        hidden = _under_grain(m["block"], more) if g < max(grain) else m["block"]
+        if o["block"] == o["block"] and hidden == hidden:      # (never as fewer than both of them show)
+            hidden = max(hidden, min(m["block"], o["block"]))
+        grid.append(costs({**m, "block": hidden})["block"])
+    band = [FLATS * v for v in d.get("flats", (0.0, 0.0))]
+    spread, owner = d.get("patchy", (0.0, 0.0))
+    wiped = PATCHY[2] * part(spread, *PATCHY[:2]) * part(abs(owner), *OWNER)
+    bad = 0 if owner < 0 else 1
+    # where the other one has sharp squares, or is the one with the banding, it isn't the good copy of the two
+    squares = [costs(m)["block"] for m in (ma, mb)]
+    seen = [(0.0 if g != g else g) + v for g, v in zip(squares, band)]
+    if seen[1 - bad] > seen[bad] + UNSURE:
+        wiped = 0.0
+    return tuple((grid[j], wiped if j == bad else 0.0, band[j]) for j in (0, 1))
 
 
-def _ring_points(ma, mb):
-    """Points a is ahead for weaker halos. Only edges that both versions have are compared (bright outlines or
-    subtitles can be drawn into one), and only as far as one's halos are stronger than the other's."""
-    if "halos" not in ma or "halos" not in mb or ma["ring"] != ma["ring"] or mb["ring"] != mb["ring"]:
-        return 0.0
-    (wa, a), (wb, b) = _per_place(ma["halos"]), _per_place(mb["halos"])
-    _w, i, j = np.intersect1d(wa, wb, assume_unique=True, return_indices=True)
-    a, b = a[i], b[j]
-    levels = np.concatenate([a[:, 1:], b[:, 1:]], 1)
-    end = np.min([np.abs(levels - v) for v in (0, 16, 235, 255)], 0).min(1) < 2
-    cut = end & (np.abs(a[:, 1:] - b[:, 1:]).max(1) > 5)       # more contrast cut these off, and their halos with it
-    a, b = a[~cut, 0], b[~cut, 0]
-    if len(a) < 40:
-        return 0.0
-    a, b = float(np.median(a)), float(np.median(b))
-    more = max(0.0, b - 1.25 * a - .02) - max(0.0, a - 1.25 * b - .02)
-    return min(MAX_RING, max(-MAX_RING, 120 * more))
+def _false_lines(m, other):
+    """Points false lines cost a version next to another one. Rough squares count only where the other version shows a
+    calm picture: a pattern or noise that belongs to the picture still has contrast there in the poorest copy. Next to
+    a version that is ruined the same way they count for little or nothing."""
+    total = found = 0
+    for (n, squares), contrast in zip(m.get("rough", ()), other.get("contrast", ())):
+        total += n
+        there = contrast[squares[:, 1:].astype(int)].max(1)
+        found += int(np.sum((there < CALM[0] * squares[:, 0]) & (there < CALM[1])))
+    same = sum(len(q) for _n, q in other.get("rough", ())) / max(1, sum(n for n, _q in other.get("rough", ())))
+    return min(MAX_LINES, max(0.0, 100 * found / max(1, total) - .5) * 20) * max(0.0, 1 - 50 * same)
 
 
 def _pair_points(ma, mb, d):
     """{part: points a is ahead of b}."""
-    grain = [0.0 if m["noise"] != m["noise"] else m["noise"] for m in (ma, mb)]
-    more = math.sqrt(abs(grain[0] ** 2 - grain[1] ** 2))
-    # squares are weaker under grain without being gone: the cleaner version is read as if it had the same grain
-    ca = costs({**ma, "block": _under_grain(ma["block"], more if grain[1] > grain[0] else 0)})
-    cb = costs({**mb, "block": _under_grain(mb["block"], more if grain[0] > grain[1] else 0)})
-    out = {"detail": DETAIL_POINTS * d["detail"]}
-    for key in ca:
-        both = ca[key] == ca[key] and cb[key] == cb[key]       # what one version hides in grain counts for neither
-        d_key = cb[key] - ca[key] if both else 0.0
-        out[key] = math.copysign(max(0.0, abs(d_key) - UNSURE), d_key)
-    if out["block"] * out["detail"] < 0:                       # softening a picture wipes out faint squares along with
-        left = max(0.0, abs(out["block"]) - abs(out["detail"]))                     # its detail: no reward for that
-        out["block"] = math.copysign(left, out["block"])
-    out["ring"] = _ring_points(ma, mb)
-    crisp = d["edges"] * (out["ring"] * d["edges"] >= 0)       # stronger edges with halos: sharpened, no credit
-    others = sum(out[k] for k in ("detail", "block", "band", "ring", "comb"))
-    room = max(0.0, EDGE_POINTS - max(0.0, math.copysign(1, crisp) * others))          # nor do they tip a small lead
-    out["edges"] = min(room, max(-room, 8 * crisp))
+    lines = _false_lines(mb, ma) - _false_lines(ma, mb)        # > 0: b has more
+    (grid_a, wiped_a, band_a), (grid_b, wiped_b, band_b) = _charged(ma, mb, d)
+
+    def apart(a, b):
+        both = a == a and b == b                               # what one version hides in grain counts for neither
+        return math.copysign(max(0.0, abs(b - a) - UNSURE), b - a) if both else 0.0
+    out = {"lines": lines, "comb": apart(costs(ma)["comb"], costs(mb)["comb"]),
+           "band": min(MAX_BAND, max(-MAX_BAND, apart(band_a, band_b))),
+           "block": min(MAX_BLOCK, max(-MAX_BLOCK, apart(grid_a, grid_b) + wiped_b - wiped_a))}
+    # false lines look like detail at every size, and so do sharp squares and steps: more of them is no more detail
+    detail_ = DETAIL_POINTS * d["detail"]
+    detail_ *= 1 - max(0.0, -math.copysign(1, detail_) * lines) / MAX_LINES
+    false = [(0.0 if v != v else v) + band for v, band in ((costs(ma)["block"], band_a), (costs(mb)["block"], band_b))]
+    detail_ *= 1 - min(1.0, max(0.0, math.copysign(1, detail_) * (false[0] - false[1])) / FALSE)
+    out["detail"] = detail_
     return out
 
 
@@ -262,41 +295,51 @@ def score(pooled, pairs=None):
     if not slots:
         return {}
     ahead = {s: {} for s in slots}
+    worst = {s: (0.0, 0.0) for s in slots}                     # what the other versions show to be wrong with it
     for (a, b), d in (pairs or {}).items():
         if a in ahead and b in ahead:
             p = _pair_points(pooled[a], pooled[b], d)
+            for s, (_grid, wiped, band) in zip((a, b), _charged(pooled[a], pooled[b], d)):
+                worst[s] = max(worst[s][0], wiped), max(worst[s][1], min(MAX_BAND, band))
             ahead[a][b] = {**p, "_edges": d["edges"]}
             ahead[b][a] = {k: -v for k, v in ahead[a][b].items()}
-    parts = ("detail", "block", "band", "ring", "comb", "edges")
 
     def mean(s, key):
         return sum(p[key] for p in ahead[s].values()) / len(slots)
-    total = {s: sum(mean(s, k) for k in parts) for s in slots}
+
+    def lead(a, b):
+        return sum(ahead[a][b][k] for k in PARTS) if b in ahead[a] else SAME_WITHIN
+    total = {s: sum(mean(s, k) for k in PARTS) for s in slots}
     order = sorted(slots, key=lambda s: -total[s])
     raw = {s: total[order[0]] - total[s] for s in slots}
     for i, hi in enumerate(order):
         for j in range(i + 1, len(order)):
-            direct = ahead[hi].get(order[j])
-            if direct and sum(direct[k] for k in parts) < SAME_WITHIN:
-                # side by side it is not behind: the rest of the field must not decide between these two
-                group = [o for o in order if raw[hi] - 1e-9 <= raw[o] <= raw[order[j]] + 1e-9]
-                level = 0.0 if i == 0 else sum(raw[o] for o in group) / len(group)
-                raw.update({o: level for o in group})
+            lo = order[j]
+            # side by side it is not behind: the rest of the field must not decide between these two, unless one that
+            # is level with the better one does beat the other
+            if lead(hi, lo) < SAME_WITHIN and not any(
+                    lead(o, lo) >= SAME_WITHIN and abs(raw[o] - raw[hi]) < SAME_WITHIN for o in order if o not in (hi, lo)):
+                raw.update({o: raw[hi] for o in order[i:] if raw[o] <= raw[lo]})
     own = {s: costs(pooled[s]) for s in slots}                 # (NaN: can't be measured)
-    base = sum(v for v in own[order[0]].values() if v == v)
-    most = max(mean(s, "detail") + 2 * mean(s, "edges") for s in slots)
+    for s, c in own.items():
+        grid = 0.0 if c["block"] != c["block"] else c["block"]
+        if c["block"] == c["block"] or worst[s][0] > 0:
+            c["block"] = min(MAX_BLOCK, grid + worst[s][0])
+        c["band"] = worst[s][1] if len(slots) > 1 else NAN     # (what is uneven shows only next to another version)
+    base = sum(v for k, v in own[order[0]].items() if v == v and k != "ring")
+    most = max(mean(s, "detail") for s in slots)
     out = {}
     for s in slots:
-        behind = most - mean(s, "detail") - 2 * mean(s, "edges")
+        behind = most - mean(s, "detail")
         out[s] = {"score": 100.0 * math.exp(-(base + raw[s]) / 90), "raw": raw[s], "total": total[s],
                   "detail_rel": 2 ** (-behind / 40), "parts": {"detail": behind, **own[s]},
-                  "lead": {o: {k: p[k] for k in parts} for o, p in ahead[s].items()},
+                  "lead": {o: {k: p[k] for k in PARTS} for o, p in ahead[s].items()},
                   "stronger": mean(s, "_edges") * len(slots) / max(1, len(slots) - 1)}
     return out
 
 
 def winner(scores):
-    """The version that looks better than every other one, or None when the first two look about the same."""
+    """The version that looks better than every other one, or None when the first two are too close to call."""
     if len(scores) < 2:
         return None
     order = sorted(scores, key=lambda s: _behind(scores, s))
@@ -322,13 +365,13 @@ def verdict(pooled, scores, names):
         return "Open at least two versions to compare."
     order = sorted(scores, key=lambda s: (_behind(scores, s), -scores[s]["score"]))
     a, b, last = order[0], order[1], order[-1]
-    gap = _behind(scores, b)
+    lead = scores[a].get("lead", {}).get(b)                     # as these two were judged side by side
+    gap = min([_behind(scores, b)] + ([max(SAME_WITHIN, sum(lead.values()))] if lead is not None else []))
     pa, pb = pooled[a], pooled[b]
     rel_a, rel_b = scores[a]["detail_rel"], scores[b]["detail_rel"]   # winner vs runner-up, not vs the sharpest
     fewer, more = [], []
-    lead = scores[a].get("lead", {}).get(b)
     for key, word, less in PROBLEMS:
-        if lead is not None:                                   # as these two were judged side by side
+        if lead is not None:
             diff = lead[key] * 3                               # (what could be chance is taken off already)
         else:
             diff = scores[b]["parts"].get(key, 0.0) - scores[a]["parts"].get(key, 0.0)
@@ -337,17 +380,16 @@ def verdict(pooled, scores, names):
         elif diff <= -1.5:
             more.append(f"more {word}")
     why = ""
-    if rel_a > 0 and rel_b > 0 and rel_b / rel_a < 0.97:
+    if lead["detail"] > 1.8 if lead is not None else rel_a > 0 and rel_b > 0 and rel_b / rel_a < 0.97:
         why = ": it is sharper" + (", with " + _and(fewer) if fewer else "")
     elif fewer:
         why = ": it has " + _and(fewer)
     if _behind(scores, last) < SAME_WITHIN:
-        out = f"{_and(names[s] for s in order)} look about the same."
+        out = f"{_and(names[s] for s in order)} are too close to call."
     elif gap < SAME_WITHIN:
-        out = f"{names[a]} and {names[b]} look about the same."
+        out = f"{names[a]} and {names[b]} are too close to call."
     else:
-        how = "slightly" if gap < 6.0 else "clearly" if gap < 15.0 else "much"
-        out = f"{names[a]} looks {how} better than {names[b]}{why}."
+        out = f"{names[a]} {'looks clearly' if gap >= SURE else 'is probably'} better than {names[b]}{why}."
         if more:
             out += f" It does have {_and(more)}."
     crisp = max(order, key=lambda s: scores[s].get("stronger", 0.0))

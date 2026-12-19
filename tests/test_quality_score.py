@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from conftest import add_noise
-from vidvsvid import detail, jobs, quality
+from vidvsvid import damage, detail, jobs, quality
 
 TIMES = (1.0, 2.5, 4.0)
 REAL_TIMES = (1.0, 3.0, 5.0, 7.0)
@@ -38,14 +38,18 @@ def run_score(versions):
     names = list(versions)
     patches, faults = {n: [] for n in names}, {n: [] for n in names}
     pairs = {(a, b): [] for i, a in enumerate(names) for b in names[i + 1:]}
+    uneven = {ab: [] for ab in pairs}
     for k, frames in enumerate(zip(*versions.values())):
         got, match = detail.measure({n: detail.View(f) for n, f in zip(names, frames)}, k)
         for n, f in zip(names, frames):
             patches[n] += got[n]
             faults[n].append(quality.problems(f[0], k))
+        flat = damage.moment({n: f[0] for n, f in zip(names, frames)})
         for ab in pairs:
             pairs[ab] += match[ab]
-    found = {(a, b): detail.compare(patches[a], patches[b], m) for (a, b), m in pairs.items()}
+            uneven[ab].append(flat[ab])
+    found = {(a, b): {**detail.compare(patches[a], patches[b], m), **damage.compare(patches[a], patches[b], m, uneven[a, b])}
+             for (a, b), m in pairs.items()}
     pooled = {n: quality.pool_version(faults[n], quality.grain(patches[n])) for n in names}
     return quality.score(pooled, found), pooled
 

@@ -148,8 +148,10 @@ video's letter); its length shows how much. The rows:
 * **Sharpness & detail** – how much fine detail the picture really holds, as % of the most detailed version. A 1080p
   copy and a 4K one are measured on the same scale. Sharpening adds nothing.
 * **Compression artifacts** – the small squares of a video squeezed too hard (block edges on the 8×8 / 16×16
-  grid).  **Banding** – flat steps inside smooth gradients (skies, walls).  **Ringing** – halos / mosquito noise
-  next to hard edges.
+  grid), and fine texture that is wiped out in one patch and kept in the next, as H.264, HEVC, VP9 and AV1 do.
+* **Banding** – stripes and flat patches where the picture should be smooth (skies, walls, skin), whether from too few
+  shades or from compression. Found by comparing the versions with each other, so it needs at least two.
+* **Ringing** – halos / mosquito noise next to hard edges. Shown, but not scored: a clean sharpener makes them too.
 * A dash (—) in these rows means it can't be measured, for example because heavy grain hides it. It then counts neither
   for nor against a version.
 * **Grain / noise** and **bits per pixel** are shown for information but not scored (grain can be wanted).
@@ -165,7 +167,8 @@ versions of the same video, not different videos. The score uses your time offse
 black bars out, whether or not "Ignore black bars" is on.
 
 What it can't tell: in a shot where nothing moves, dirt or noise that stands perfectly still looks much like detail.
-Differences too small to see count as a tie.
+Small differences are called "too close to call"; a moderate one reads "is probably better", a big one "looks clearly
+better".
 
 ### Measuring
 * The **Graph** strip above the timeline (Ctrl+G) shows the **bit rate** over time for every video (with key

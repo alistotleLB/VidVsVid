@@ -26,6 +26,7 @@ video data (`jobs.py`).
 | `settings_dialog.py` | The Settings window (things you set once); expert rows only show with "Show advanced options". `theme.py`: colors and the Qt style sheet (see below). |
 | `jobs.py` | Background work on a thread (`Job`), each running FFmpeg or ffprobe: packets and bit rate, thumbnails, whole-clip comparison, frames for the score, black bars of a whole video (`clip_bars`), HDR read-out. Handles cancel, timeouts, GPU-decode fallback. `AnalysisError` carries a plain sentence plus raw details. |
 | `analysis.py` | Frame maths with NumPy: per-frame metrics, black-bar detection, alignment in time and position. |
+| `damage.py` | Banding and compression damage: which of two versions breaks up into flat pieces, or has its texture wiped out in patches. |
 | `scoring.py` | The score job: which parts every version has, reading the frames, when there can be no winner, the panel's rows. |
 | `detail.py` | Which of two versions really holds more detail (patches, sizes of detail, what both share). See "How the score works". |
 | `quality.py` | What is wrong with a picture (blocks, banding, halos, interlacing lines, grain), the 0–100 score and the plain-words verdict. |
@@ -100,7 +101,7 @@ video data (`jobs.py`).
   warnings, the update band. A video's colour follows it everywhere (chip, picture label, info column, score
   card, every bar of the score rows); the winning score card is outlined in its own video's colour and carries
   the logo's tick badge (`widgets.draw_tick_badge`), only when the verdict names a winner (ahead by at least
-  `quality.SAME_WITHIN` = 2 points; closer, it says "about the same"). The accent blue is for the selected, the
+  `quality.SAME_WITHIN` = 4 points; closer, it says "too close to call"). The accent blue is for the selected, the
   focused and the one filled main button (`QPushButton#primary`: Score videos, the tour's Next).
 * **The score panel** (`widgets.ScoreView`, hand-drawn). A card is one line, centred: the video's letter in
   its disc, then the score (30 px, centred on the digits' own height). Nothing else is in a card; the winner's
@@ -117,25 +118,78 @@ video data (`jobs.py`).
   next one that really differs (repeated frames are skipped) and the later one. The same patches are cut from every
   version and split into bands counted in waves per picture width, so any two sizes compare on one scale.
   * *Shared power.* Each patch is followed to the later frame; only what both frames have in common is detail.
-  * *Pairwise.* `detail.compare` measures two versions against each other. `c` is how far they agree in a band. Where
-    they agree, a stronger copy is a filter (sharpening, contrast) and earns at most `quality.EDGE_POINTS`, less
-    than a win. Only the part one version lacks counts, and not for a version that has already lost coarser texture.
+  * *Pairwise.* `detail.compare` measures two versions against each other. `c` is how far they agree in a band: what
+    each one's frame shares with the *other's later* frame, set against what each shares with its own later frame
+    (`_match`). Both sides must be "what lasts": compared on one frame alone, two versions of a moving shot seemed to
+    agree fully, and a real lead was taken for sharpening. Where they agree, a stronger copy is a filter (sharpening,
+    contrast) and earns nothing: the verdict only mentions it. Only the part one version lacks counts, and
+    not for a version that has already lost coarser texture.
   * *Sharpening's trace.* Much stronger edges always leave a little false detail, so that part of a detail lead is
     taken off (`_sum_up`, `trace`), unless the fine texture is ahead as well: then the other copy was compressed too
-    hard, and the lead is real. In a shot with next to nothing to see, detail names no winner at all.
+    hard, and the lead is real. Edges that are stronger without more texture between them count as a filter up to the
+    sizes where the two still mostly agree (`boost`). In a shot with next to nothing to see, detail names no winner at all.
   * *False detail* earns nothing: energy that fades away above some size (an enlarged picture), energy that gets
     stronger towards the finest sizes (noise), and in a still shot energy that sits in the calm parts (fixed noise).
-  * *Problems* (`quality.problems`) are read on the whole frame: blocks on the codec's grid, halos at clean edges,
-    banding weighted by step height, interlacing lines. Above `HIDDEN_BY_GRAIN` they read NaN ("—") and count for
-    neither side. Two versions are compared only where it is fair: halos at the edges both have (so subtitles or a
-    clipped picture can't win on them), blocks as if both carried the grain of the grainier one (`_under_grain`).
+  * *Dirt on a soft background.* Hard compression leaves smudges on an out-of-focus background that stay from frame to
+    frame. `_holds` sorts the cells by strength: where the edges say the other version is better, "more" counts only if
+    it still holds what the other one shows there. Real detail comes on top; dirt stands in its place. Cells in doubt
+    count as "don't know" (`g`), never for the other side. Where the other version shows nothing at all there is nothing
+    to check against, and "more" is believed: it may be texture that version lost.
+  * *A poor copy made stronger* has more at the fine sizes but lacks some of the other's coarser detail (`lacks`), so its
+    fine extra is doubted. A truly better version holds all of it.
+  * *Problems* (`quality.problems`) are read on the whole frame of one version: sharp squares on the old codecs' grid,
+    halos at clean edges, interlacing lines. Above `HIDDEN_BY_GRAIN` they read NaN ("—") and count for neither side.
+    Squares are compared as if both carried the grain of the grainier one (`_under_grain`). Halos are shown, not scored
+    (2026-12-19): in tests they pointed the wrong way 4 times in 26, because a clean sharpener makes them too.
+  * *Banding and compression damage* (`damage.py`, 2026-12-19). H.264, HEVC, VP9 and AV1 smooth the rims of their
+    squares away, so there is no grid to find: hard compression used to cost 0 to 3 points, and grain hid banding fully.
+    Both readings compare the two versions, which show the same picture, and charge the one that is uneven.
+    * `flats`: in calm places (sky, walls, skin) the picture, at 960 pixels wide, breaks up into flat pieces with steps
+      between them. A square of it counts when the two versions differ there at sizes of 10 to 130 Full HD pixels by
+      more than one shade (`APART`: a drawn picture in plain 8 bits has steps of one shade of its own), by how much
+      more of it is flat in one than in the other. Whether a place is calm is for the *other* version to say, because
+      the tall steps of strong banding look like real edges. When both are broken up, the one with the taller steps
+      around there is blamed (`TALLER`). Both are smoothed as far as the grainier one needs, so grain laid over banding
+      is no cure; and grain that went through a codec is coarser than plain noise and must not pass for steps on the
+      clean copy (`_coarse`). Black and white that were cut off don't count (`ENDS`). Copies that sit a little elsewhere or were
+      cropped and enlarged again are laid over each other first (`_placed`). Every pair is judged at its own size, so
+      a third video changes nothing. The worst third of the moments decides (`worst`). Points: the Banding row.
+      Subtitles or a logo in one copy only are no steps (`STRANGE`, `LETTERS`), and the rim of the picture is left out (`RIM`).
+      Known limits: a flat drawing next to a strongly blurred copy of it can look banded; of two banded copies without any
+      grain, steps more than about 100 pixels apart can hide the worse one; a lively picture pressed into a dozen shades
+      (an effect, no codec does it) can pass for sharper; drawn tiles on an 8-pixel grid less than `DRAWN` shades apart
+      are taken for a codec's squares; a faint line of the picture that only the better copy kept can be read as a step (seen
+      with heavily compressed copies that were debanded or had noise added, in two night shots).
+    * `patchy`: fine texture is wiped out in one cell of a patch and kept in the next. A filter, grain or a smaller
+      picture changes equally strong texture equally everywhere, so what is left after that is the unevenness (`PATCHY`).
+      Only sizes both pictures can hold in full are looked at (`WHOLE`). Whose it is: the version whose texture jumps more from cell to cell (`OWNER`). Where the other version has the sharp
+      squares or the banding, nobody is charged. Points: the Compression artifacts row, together with the sharp squares.
+    * Not used, and why: Netflix's CAMBI (in FFmpeg) misses steps of more than one shade and any banding under grain, and
+      punishes plain 8 bits; a search for grids of any size found one in good soft copies too; taking a damaged version's
+      lead in detail away made 8 wrong winners out of 1.
+  * *False lines.* A sharpening filter at full strength (FFmpeg `cas=1.0`) multiplies faint steps between two shades by
+    up to 400. The scribble this leaves has energy at every size and was taken for detail: any copy run through it won.
+    Such a picture is rougher from pixel to pixel than even pure noise, which no filmed picture, grain or text is
+    (`_rough_squares`: take the difference from the four neighbours twice; its energy grows 2.1 times on pure noise, about
+    once on film, more than 2.25 times on false lines). Fine patterns are as rough (dither, a mesh, an LED wall, the
+    see-through dots of games) but regular, so squares that repeat themselves don't count (`PATTERN`). Nor does sharpened
+    grain: it is far weaker (`ROUGHER`). Squares count only where the other version is calm (`_contrast`),
+    so the noise box of a test chart costs nothing, and not when the other one is ruined the same way. The version with
+    false lines loses up to `MAX_LINES` points and gets no credit for detail (`_pair_points`); the same goes for more sharp squares and steps (`FALSE`). Grain is untouched by this.
   * *Score.* Points behind the best are averaged over all pairs; if the leader doesn't beat a version directly, the two
-    tie, so a third video can't decide between them. `raw` (points) decides ties and the winner, `score` is for show.
+    tie, so a third video can't decide between them (unless one that is level with the leader does beat that version). `raw` (points) decides ties and the winner, `score` is for show.
+    Three answers: from `SURE` = 8 points "looks clearly better", from `SAME_WITHIN` = 4 "is probably better", below that
+    "too close to call". (On 2,479 film pairs a lead of 2 to 4 points was wrong in 16 of 100, from 8 on in about 1.)
   * *Where to compare:* the position set in Tune comes with the plan (`plan[i]["at"]`); patches that fall outside a
     version are left out. HDR is known from mpv (`metadata.build_from_mpv`) when ffprobe hasn't answered yet.
   * *No winner:* HDR next to SDR, different framing, a blank picture next to a real one (`detail.alike`), or fewer
     than `MIN_MATCH` of the patches show the same thing.
-  * *Known limit:* fixed noise in a still shot of even texture can't be told from detail.
+  * *Known limits:* fixed noise in a still shot of even texture can't be told from detail. Very strong sharpening just
+    short of false lines (`cas` about 0.93 to 0.99) can still win: in one pair of versions it looks the same as a better
+    copy next to a softer one. A sharper test for it would also punish a master with fine fabric or sharpened grain, so
+    there is none.
+    The other way round, dense white specks of one pixel, scattered dither in a handful of greys and full-screen TV static
+    are taken for false lines next to a copy that blurred them away.
 * **An outdated score is cleared.** `_inputs_changed` (offsets, bars, set of videos) calls `_score_stale`.
 * **How many sample points.** The score measures at `window.SCORE_POINTS` = 24 places; there is no setting
   (a Quick 12 / Normal 24 / Thorough 48 list was removed on 2026-12-02). Measured on six encodes of a

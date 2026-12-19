@@ -1,12 +1,13 @@
 """Which version of the same picture really holds more detail.
 
 Every version is cut into the same patches and split into sizes of detail, counted in waves per picture width, so
-a 4K and an HD copy are compared on the same scale. Four rules keep a bad copy from looking better than it is:
+a 4K and an HD copy are compared on the same scale. Five rules keep a bad copy from looking better than it is:
 
 * only detail that moves with the picture counts (grain, noise and repeated frames do not);
 * a stronger copy of the *same* detail (sharpening, contrast) is not more detail: only what the other version
   lacks counts;
 * a version that has lost fine texture gets no credit for extra energy at even finer sizes;
+* extra that does not hold what the other version shows there (compression dirt on a soft background) is no detail;
 * patches that show something else (subtitles, logos, another shot) are left out.
 
 Everything is pairwise: compare() says by how much one version beats one other."""
@@ -264,8 +265,8 @@ def patch(view, box):
 
 
 def _finish(t):
-    """Adds the per-band numbers to a patch and drops its spectra's partner frame."""
-    n, F0, G = t["n"], t["F0"], t.pop("G")
+    """Adds the per-band numbers to a patch."""
+    n, F0, G = t["n"], t["F0"], t["G"]
     t["cells"], t["noise"], t["power"] = [], [], []
     for i in range(N_BANDS):
         if not _has(n, i):
@@ -357,19 +358,21 @@ def measure(views, k=0, half=False, pool=None):
              for i, a in enumerate(names) for b in names[i + 1:]}
     for ts in got.values():
         for t in ts:
-            del t["F0"]
+            del t["F0"], t["G"]
     return got, pairs
 
 
 def _match(ta, tb):
-    """What the same patch of two versions has in common: (coarse power, lowest power, per-band cells)."""
+    """What the same patch of two versions has in common: (coarse power, lowest power, per-band cells). The cells hold
+    what each version's first frame shares with the other one's later frame: like the detail they are compared with,
+    only what lasts. (Sharing the first frames alone counts more than lasts in a moving shot: all looked the same.)"""
     n = min(ta["n"], tb["n"])
-    A, B = _lowest(ta["F0"], ta["n"], n), _lowest(tb["F0"], tb["n"], n)
+    A, B, GA, GB = (_lowest(t[k], t["n"], n) for k in ("F0", "G") for t in (ta, tb))
     tx, ty = _offset(A * np.conj(B), n)
     if max(abs(tx), abs(ty)) < .12:
-        B = _shifted(B, n, tx, ty)
+        B, GB = _shifted(B, n, tx, ty), _shifted(GB, n, tx, ty)
     return (_power(A, B, n, 25, 120), _power(A, B, n, 8, 60),
-            [float(np.sum(_cells(A, B, n, i).ravel()[_USE])) if _has(n, i) else 0.0 for i in range(N_BANDS)])
+            [(_cells(A, GB, n, i) + _cells(GA, B, n, i)) / 2 if _has(n, i) else None for i in range(N_BANDS)])
 
 
 # ------------------------------------------------------------------ one pair of versions
@@ -427,7 +430,7 @@ def _band(i, use, usual, rng, rows):
     t = fine texture a has on top of that, c = how far the two agree, w = how much there is to see, fall = how
     much weaker than the next coarser size it is, p = power (last two for a and b)."""
     dof = max(6.0, (BANDS[i + 1] ** 2 - BANDS[i] ** 2) * math.pi * TILE ** 2 / 2 / CELLS ** 2)   # waves per cell
-    ZA, ZB, SG, BUSY, X, moving = [], [], [], [], 0.0, 0
+    ZA, ZB, SG, BUSY, BOTH, moving = [], [], [], [], [], 0
     for ta, tb, common, cc, q in use:
         ea, eb = ta["cells"][i], tb["cells"][i]
         if ea is None and eb is None:
@@ -443,10 +446,10 @@ def _band(i, use, usual, rng, rows):
         SG.append(np.hypot(sa, sb))
         BUSY.append(sum((x["cells"][0] for x in (ta, tb) if x["cells"][0] is not None), np.zeros((CELLS, CELLS))))
         moving += all(max(map(abs, x["moves"][1])) > .0015 * x["wide"] for x in (ta, tb))
-        X += common[i]
+        BOTH.append(np.zeros((CELLS, CELLS)) if common[i] is None else common[i])
     if not ZA:
         return {"f": 0., "t": 0., "c": 1., "w": 0., "fall": (0., 0.), "p": (0., 0.), "real": 1.}
-    za, zb, sg, busy = (np.stack(v).reshape(len(v), -1)[:, _USE].ravel() for v in (ZA, ZB, SG, BUSY))
+    za, zb, sg, busy, both = (np.stack(v).reshape(len(v), -1)[:, _USE].ravel() for v in (ZA, ZB, SG, BUSY, BOTH))
     wc = np.tile(CELL_W.ravel()[_USE], len(ZA))
     least = FLOOR * wc + sg
     a, b = np.maximum(za, 0) + least, np.maximum(zb, 0) + least
@@ -459,8 +462,11 @@ def _band(i, use, usual, rng, rows):
     if big.sum() <= 40:
         big[:] = True
     lo, hi = np.quantile(step, [.05, .95])
-    t = float(np.average(np.clip(step, lo, hi)[big], weights=w[big] + 1e-6)) - f
-    c = float(np.clip(X / math.sqrt(max(1e-6, max(za.sum(), 0) * max(zb.sum(), 0))), 0, 1))
+    sure = _holds(za, zb, both, wc, f)
+    finer = (np.clip(step, lo, hi) - f) * sure
+    g = float(np.average((np.clip(step, lo, hi) * sure)[big], weights=w[big] + 1e-6))     # the whole lead, doubt = none
+    t = float(np.average(finer[big], weights=w[big] + 1e-6))
+    c = float(np.clip(both.sum() / math.sqrt(max(1e-6, max(za.sum(), 0) * max(zb.sum(), 0))), 0, 1))
     p = tuple(max(float(z.sum() / wc.sum()), 0) + .02 for z in (za, zb))
     # In a shot without movement, noise that stands still looks like detail. But detail is strongest where the
     # picture is busy anyway, and such noise is not.
@@ -468,8 +474,22 @@ def _band(i, use, usual, rng, rows):
     real = float(np.corrcoef(_ranks(more), _ranks(busy / wc))[0, 1]) / .15
     real = max(moving / len(ZA), min(1.0, max(0.0, real)))
     before = rows[-1]["p"] if rows and rows[-1]["p"][0] else p
-    return {"f": f, "t": t, "c": c, "w": float(w.mean()), "p": p, "real": real,
+    return {"f": f, "t": t, "g": g, "c": c, "w": float(w.mean()), "p": p, "real": real,
             "fall": tuple(.5 * math.log2(x / y) for x, y in zip(before, p))}
+
+
+def _holds(za, zb, both, wc, f):
+    """Per cell, 0 to 1: can "more" in cells of this strength be believed? Where the edges speak for the other version
+    (f), the one with more must still hold what that one shows there. Real detail comes on top of it; the dirt of hard
+    compression, on a soft background, stands in its place."""
+    size = (za + zb) / wc
+    at = np.digitize(size, np.quantile(size, np.arange(1, 8) / 8))
+    a, b, x = (np.bincount(at, v, 8) for v in (za, zb, both))
+    least = .02 * np.bincount(at, wc, 8) + 1e-9          # too little to see: nothing the other one would have to hold
+    holds = np.clip(((x + least) / (np.maximum(np.minimum(a, b), 0) + least) - .4) / .4, 0, 1)
+    more = np.clip(.5 * np.log2((np.maximum(a, 0) + least) / (np.maximum(b, 0) + least)) / .1, -1, 1)
+    against = np.clip(1 - more * f / .1, 0, 1)           # (equal cells speak for neither, so the order can't matter)
+    return (1 - against * (1 - holds))[at]
 
 
 def _ranks(v):
@@ -483,18 +503,20 @@ def _sum_up(rows, lasting):
     won = np.zeros(len(rows))
     edges = np.zeros(len(rows))
     lost, weight, boost = 0.0, 1e-6, 0.0                 # lost > 0: b has lost fine texture that a still has
+    lacks = [0.0, 0.0]                                   # how much of the other's coarser detail a and b do not have
     alive = [1.0, 1.0]
     for i, r in enumerate(rows):
         f, t, c = r["f"], r["t"], r["c"]
         new = 1 - c * c                                  # the part one version has and the other has not
         texture = math.copysign(max(0.0, abs(t) - .02 - .2 * abs(f)), t)
-        gain = min(2.0, max(-2.0, f + t)) * r["real"]
+        g = r.get("g", f + t)
+        gain = min(2.0, max(-2.0, g)) * r["real"]
         texture *= r["real"] if texture * gain > 0 else 1.0
         for j in (0, 1):                                 # an enlarged picture: next to nothing from some size on
             alive[j] *= min(1.0, max(0.0, (1.5 - r["fall"][j]) / .4))
-        if c > .95:
-            boost = f
-        elif boost * gain > 0:                           # already stronger everywhere: that part is sharpening
+        if c > .75:                                      # stronger edges without more texture between them: a filter
+            boost = math.copysign(max(0.0, abs(f) - 2 * max(0.0, math.copysign(t, t * f))), f)
+        if c <= .95 and boost * gain > 0:                # already stronger everywhere: that part is sharpening
             gain = math.copysign(max(0.0, abs(gain) - .6 * abs(boost)), gain)
         j = 0 if gain > 0 else 1
         weak = r["p"][1 - j]
@@ -505,6 +527,12 @@ def _sum_up(rows, lasting):
             # doubtful, unless the other version has next to nothing of this size
             doubt = min(1.0, abs(lost) / weight / .03) * min(1.0, 4 * weak / r["p"][j])
             gain *= 1 - doubt
+        # More at the fine sizes, but not all of the other's coarser detail: a poor copy made stronger. (No doubt where
+        # the other one has nothing of this size.)
+        doubt = min(1.0, max(0.0, (lacks[j] / weight - .04) / .15))
+        gain *= 1 - doubt * min(1.0, 8 * max(0.0, weak - .02) / max(r["p"][j], .02))
+        for k, lead in enumerate((g, -g)):               # (what the other one hardly has can't be lacking)
+            lacks[k] += w[i] * (1 - min(1.0, c * 2 ** lead)) * min(1.0, 4 ** -lead)
         won[i] = new * gain + (1 - new) * texture
         edges[i] = (1 - new) * f
         lost += min(1.0, max(0.0, (c - .75) / .2)) * texture * w[i]

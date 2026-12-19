@@ -1652,12 +1652,13 @@ class ScoreView(QWidget):
              "How much fine detail the picture holds, compared with the most detailed version. Sharpening alone adds "
              "nothing. Higher is better."),
             ("block", "Compression artifacts",
-             "Small squares that appear when a video is squeezed too hard, mostly in dark or fast scenes. "
-             "Lower is better."),
+             "Small squares and smeared patches that appear when a video is squeezed too hard. Lower is better."),
             ("band", "Banding",
-             "Visible stripes where colors should blend smoothly, such as skies or dark walls. Lower is better."),
+             "Stripes and flat patches where colors should blend smoothly, such as skies, skin or dark walls. "
+             "Lower is better."),
             ("ring", "Ringing / mosquito noise",
-             "Faint halos or shimmering dots around sharp edges, such as text and outlines. Lower is better."),
+             "Faint halos around sharp edges, such as text. Lower is better. Not scored, since clean sharpening "
+             "makes them too."),
             ("noise", "Grain / noise",
              "Fine speckle that changes every frame. Higher is neither better nor worse, since grain can be a "
              "choice. Not scored."),
@@ -1764,7 +1765,7 @@ class ScoreView(QWidget):
         tw = (W - 8 - gap * (n - 1)) / max(1, n)
         if p:
             # outline and badge only when the verdict names a winner: closer than quality.SAME_WITHIN it says
-            # the versions "look about the same" (81.4 and 80.9 both show 81)
+            # they are "too close to call" (81.4 and 80.9 both show 81)
             best = res["winner"] if "winner" in res else quality.winner(res["scores"])
             badge = best is not None
             for k, s in enumerate(slots):

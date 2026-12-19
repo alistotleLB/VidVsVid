@@ -12,7 +12,7 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 from test_audit_window import W, clean, ini, qapp, win  # noqa: E402,F401
-from vidvsvid import detail, quality, scoring  # noqa: E402
+from vidvsvid import damage, detail, quality, scoring  # noqa: E402
 
 NAMES = {0: "A", 1: "B", 2: "C"}
 WIDE, HIGH, FPS, N = 1280, 720, 24, 60
@@ -72,6 +72,7 @@ def clips(tmp_path_factory, ffmpeg):
         list(pool.map(lambda a: c.pan(*a), [("master", (WIDE, HIGH), 3), ("other", (WIDE, HIGH), 2, 8), ("uhd", (2560, 1440), 5)]))
         subs = "".join(f"drawbox=x={380 + 44 * k}:y=630:w=26:h=40:color=white:t=fill," for k in range(12)) + "null"
         first = [("good", "master"), ("low", "master", "null", 36), ("sharp", "master", "unsharp=5:5:0.8"),
+                 ("crisp", "master", "cas=0.5"), ("ruined", "master", "cas=1.0"),
                  ("contrast", "master", "eq=contrast=1.2"), ("subs", "master", subs),
                  ("lowsubs", "master", subs, 36), ("grain", "master", "noise=c0s=14:c0f=t"),
                  ("half", "master", "scale=640:360", 12, (640, 360)),
@@ -80,13 +81,14 @@ def clips(tmp_path_factory, ffmpeg):
                  ("uhdgood", "uhd", "null", 14, (2560, 1440)), ("hd", "uhd", "scale=1280:720", 12)]
         list(pool.map(lambda a: c.encode(*a), first))
         then = [("lowgrain", "low", "noise=c0s=14:c0f=t"), ("lowsharp", "low", "unsharp=5:5:1.2"),
+                ("lowcrisp", "low", "cas=0.5", 16), ("lowruined", "low", "cas=1.0", 16),
                 ("twice", "grain", "fps=48", 14, (WIDE, HIGH), 48)]
         list(pool.map(lambda a: c.encode(*a), then))
     return c
 
 
 # ------------------------------------------------------------------ a worse copy loses, whatever was done to it
-@pytest.mark.parametrize("worse", ["low", "lowsharp", "lowgrain", "lowsubs", "half", "bigger"])
+@pytest.mark.parametrize("worse", ["low", "lowsharp", "lowcrisp", "lowruined", "ruined", "lowgrain", "lowsubs", "half", "bigger"])
 def test_a_worse_copy_loses(clips, job, ffprobe, worse):
     r = clips.score(job, ffprobe, "good", worse)
     assert r["winner"] == 0, (r["verdict"], r["measured"])
@@ -94,11 +96,22 @@ def test_a_worse_copy_loses(clips, job, ffprobe, worse):
 
 
 # ------------------------------------------------------------------ the same picture, only treated: no win
-@pytest.mark.parametrize("treated", ["sharp", "contrast", "subs", "grain"])
+@pytest.mark.parametrize("treated", ["sharp", "crisp", "contrast", "subs", "grain"])
 def test_treating_a_copy_does_not_make_it_win(clips, job, ffprobe, treated):
     for names, i in ((("good", treated), 1), ((treated, "good"), 0)):
         r = clips.score(job, ffprobe, *names)
         assert r["winner"] != i, (r["verdict"], r["measured"])
+
+
+def test_false_lines_are_named_and_light_sharpening_is_not_punished(clips, job, ffprobe):
+    """FFmpeg's cas filter at full strength multiplies faint steps by up to 400: lines all over the picture, which were
+    taken for detail. At half strength it only sharpens, and that may neither win nor lose."""
+    r = clips.score(job, ffprobe, "good", "lowruined")
+    assert "fewer false lines" in r["verdict"], (r["verdict"], r["measured"])
+    r = clips.score(job, ffprobe, "good", "crisp")
+    assert r["winner"] is None and "false lines" not in r["verdict"], (r["verdict"], r["measured"])
+    r = clips.score(job, ffprobe, "low", "lowruined")
+    assert r["winner"] == 0, (r["verdict"], r["measured"])
 
 
 def test_repeated_frames_are_not_less_grain(clips, job, ffprobe):
@@ -153,10 +166,55 @@ def test_patches_cover_the_whole_picture_and_upright_ones():
 
 def test_a_smooth_slope_is_not_called_banding_but_wide_steps_are():
     x = np.linspace(60, 90, 640)[None].repeat(360, 0).astype(np.float32)
-    fine = quality.problems(np.round(x * 4) / 4)
-    wide = quality.problems(np.round(x / 3) * 3)
-    a, b = (sum(v[0] for v in p["stripes"]) / max(1, sum(v[1] for v in p["stripes"])) for p in (fine, wide))
-    assert a < .25 and b > .6
+    fine, wide = np.round(x * 4) / 4, np.round(x / 3) * 3
+    a, b = damage.moment({0: fine, 1: wide})[0, 1]
+    assert a < 1.5 and b > 20
+    assert max(damage.moment({0: fine, 1: x})[0, 1]) < .5
+
+
+def test_grain_text_and_patterns_are_not_false_lines(qapp):
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    page = QImage(1280, 720, QImage.Format_Grayscale8)
+    page.fill(QColor("white"))
+    p, font = QPainter(page), QFont("Segoe UI")
+    font.setPixelSize(9)
+    font.setStyleStrategy(QFont.NoAntialias)                 # strokes one pixel thin
+    p.setFont(font)
+    for k in range(72):
+        p.drawText(4, 10 * k + 9, f"{k} The quick brown fox jumps over the lazy dog, " * 6)
+    p.end()
+    text = np.frombuffer(page.constBits(), np.uint8).reshape(720, 1280).astype(float)
+    assert 100 < text.mean() < 250
+    x = np.arange(1280)[None].repeat(720, 0)
+    land = scenery(1280, 720).astype(float)
+    grain = land + np.random.default_rng(1).normal(0, 20, (720, 1280))
+    y = np.arange(720)[:, None]
+    dots, mesh = 1 - 2 * ((x + y) % 2), np.cos(.8 * np.pi * x) * np.cos(.8 * np.pi * y)
+    grid = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16 - .47
+    dither = np.floor(land / 32 + .5 + grid[y % 4, x % 4]) * 32
+    part = np.where((x > 500) & (x < 900) & (y > 250) & (y < 500), land + 14 * dots, land)      # see-through, as in games
+    for f in (grain, text, 120. + 90 * (x % 2), land + 14 * dots, part, 120 + 16 * mesh, dither):
+        squares, rough = quality.problems(np.clip(f, 0, 255).round().astype(np.float32))["rough"]
+        assert squares > 300 and len(rough) == 0
+
+
+def test_grain_does_not_hide_false_lines():
+    """White noise made 400 times stronger is still noise, only far stronger than any grain."""
+    rng = np.random.default_rng(6)
+    calm = np.full((720, 1280), 120.)
+    noise = rng.normal(0, 60, calm.shape)
+    ruined, film = (quality.pool_version([quality.problems(np.clip(f, 0, 255).round().astype(np.float32))], .1)
+                    for f in (calm + noise, calm + noise / 20))
+    assert quality._false_lines(ruined, film) == quality.MAX_LINES and quality._false_lines(film, ruined) == 0
+
+
+def test_noise_that_belongs_to_the_picture_is_not_false_lines(land):
+    """Test charts have a box of it. A poor copy blurs it but still has contrast there; a calm picture has none."""
+    box = land.astype(np.float32)
+    box[100:300, 200:500] = np.random.default_rng(4).choice([0, 255], (200, 300))
+    wide = quality._box(box, 3).astype(np.float32)
+    chart, poor, calm = (quality.pool_version([quality.problems(f)], .1) for f in (box, wide, np.full_like(box, 90)))
+    assert quality._false_lines(chart, poor) == 0 and quality._false_lines(chart, calm) == quality.MAX_LINES
 
 
 def test_heavy_grain_gives_no_reading_instead_of_a_clean_one():
@@ -411,3 +469,71 @@ def test_a_copy_compressed_too_hard_still_loses():
                  ((15.8, 7.4), (9., 3.8), (4.5, 1.7), (1.6, .5), (.3, .2), (.1, .1), (.02, .03)))
     r = detail._sum_up(rows + [{**rows[-1], "w": 0.}], [np.ones(8)] * 2)
     assert r["edges"] > .15 and r["detail"] * quality.DETAIL_POINTS >= 2, r
+
+
+# ------------------------------------------------------------------ a poor copy that hides in a soft or moving shot
+def soft(y, waves):
+    """y without detail finer than about `waves` per picture."""
+    h, w = y.shape
+    r = np.hypot(np.fft.fftfreq(h)[:, None] * h, np.fft.rfftfreq(w)[None] * w)
+    return np.fft.irfft2(np.fft.rfft2(y) * np.exp(-(r / waves) ** 2), s=y.shape)
+
+
+def test_compression_dirt_on_a_soft_background_is_no_detail(monkeypatch, land):
+    """A sharp subject in front of a background out of focus. The poor copy has lost the subject's faint texture and
+    has smudges on the background that stay from frame to frame: they made it win. The background keeps the faint texture
+    every filmed one has. (On a perfectly blank one, smudges can't be told from texture the other version lost.)"""
+    h, w = land.shape
+    sharp, rng = land.astype(float), np.random.default_rng(2)
+    back = soft(scenery(w, h, 9).astype(float), 8) + soft(np.random.default_rng(5).standard_normal((h, w)), 200)
+    dirt = soft(rng.standard_normal((h, w)), 130) - soft(rng.standard_normal((h, w)), 45)
+    subject = np.clip((.12 - np.abs(np.arange(w) - w / 2) / w) * 30, 0, 1)[None]
+    fine = sharp - soft(sharp, 60)
+    poor = soft(sharp, 60) + np.sign(fine) * np.maximum(np.abs(fine) - 7, 0)
+    good = sharp * subject + back * (1 - subject)
+    bad = poor * subject + (soft(back, 60) + dirt / dirt.std()) * (1 - subject)
+    r = judge(monkeypatch, [lambda k: np.roll(good, 2 * k, 1), lambda k: np.roll(bad, 2 * k, 1)])
+    assert r["winner"] != 1, (r["verdict"], r["measured"])
+
+
+def test_two_versions_that_differ_are_not_said_to_agree_when_little_lasts(monkeypatch, land):
+    """In a moving shot much of what two versions share at one moment is gone in the next frame. Set against what lasts,
+    it made them look the same, and any lead like mere sharpening."""
+    part = [soft(scenery(640, 360, s).astype(float), 200) - 120 for s in (21, 22, 23)]
+    same = lambda k: 9 * np.random.default_rng(k).standard_normal(land.shape)           # noqa: E731
+    seen, real = [], detail._sum_up
+    monkeypatch.setattr(detail, "_sum_up", lambda rows, lasting: seen.append(rows) or real(rows, lasting))
+    judge(monkeypatch, [lambda k: 120 + .5 * (part[0] + part[1]) + same(k), lambda k: 120 + .5 * (part[0] + part[2]) + same(k)])
+    assert all(r["c"] < .8 for r in seen[0][:3]), [round(r["c"], 2) for r in seen[0]]
+
+
+def test_a_film_shot_compressed_too_hard_loses_and_sharpening_it_does_not_win():
+    """As measured on two film clips at 24 points: crf 16 next to crf 36 (it was a tie), and a good copy next to a
+    sharpened crf 36 one (more at the fine sizes, but some of the coarser detail is missing)."""
+    def faint(rows):
+        return rows + [{**rows[-1], "w": 0.}]
+    low = faint(bands((.14, .28, .30, .32, .18, -.05, -.05), (.05, .22, .33, .21, .01, -.15, 0.),
+                      (.87, .80, .55, .34, .08, .09, .01), (.51, .40, .25, .15, .09, .06, .01),
+                      ((2.62, 1.78), (1.6, .717), (.697, .299), (.229, .106), (.067, .057), (.033, .051), (.021, .023))))
+    assert detail._sum_up(low, [np.ones(8)] * 2)["detail"] * quality.DETAIL_POINTS >= 6
+    sharp = faint(bands((-.03, -.06, -.15, -.32, -.60, -1.39, -.84), (.11, .19, .14, 0., .03, .16, -.07),
+                        (.95, .88, .73, .49, .22, .05, .02), (.78, .72, .64, .52, .41, .35, .10),
+                        ((15.4, 14.6), (9.17, 8.73), (4.41, 4.66), (1.61, 2.08), (.376, .892), (.074, .591), (.023, .083))))
+    assert detail._sum_up(sharp, [np.ones(8)] * 2)["detail"] * quality.DETAIL_POINTS > -1.5
+
+
+@pytest.mark.parametrize("weak, winner", [((1.5, 0., 0.), 0), ((1., 1., 0.), None)])
+def test_lost_texture_is_not_mistaken_for_dirt_and_the_order_never_matters(weak, winner):
+    """Twelve patches: three where the second version has stronger edges, nine as given by `weak` (first version, second
+    version, what they share). Texture the second one lost everywhere is a lead for the first; two different pictures of
+    the same strength are a lead for nobody, whichever comes first."""
+    rows = [(4., 9., 6.)] * 3 + [weak] * 9
+
+    def side(k):
+        return [{"n": 172, "shared": 5., "own": 5., "low": 5., "moves": ((9, 9), (9, 9)), "wide": 1920, "fps": 24.,
+                 "cells": [r[k] * detail.CELL_W] * 2 + [None] * 6, "noise": [0.] * 8,
+                 "power": [(r[k], r[k] + 1e-9)] * 2 + [(0., 0.)] * 6} for r in rows]
+    both = [(5., 5., [r[2] * detail.CELL_W] * 2 + [None] * 6) for r in rows]
+    lead, back = (detail.compare(side(a), side(b), both)["detail"] * quality.DETAIL_POINTS for a, b in ((0, 1), (1, 0)))
+    assert lead == pytest.approx(-back, abs=.01)
+    assert lead > 5 if winner == 0 else abs(lead) < 1.5, lead

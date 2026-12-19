@@ -3,7 +3,7 @@ it cannot). Runs on a worker thread; no window code here."""
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from . import detail, jobs, quality
+from . import damage, detail, jobs, quality
 from .util import fmt_tc
 
 
@@ -107,7 +107,7 @@ def score_work(job, ff, fp, plan, names, n_points, tc_fps=None):
     patches, faults = {i: [] for i in slots}, {i: [] for i in slots}
     pairs = {(a, b): [] for k, a in enumerate(slots) for b in slots[k + 1:]}
     skipped, repeat, done = {}, {}, 0
-    glance = {ab: [] for ab in pairs}
+    glance, uneven = {ab: [] for ab in pairs}, {ab: [] for ab in pairs}
 
     def read(i, t):
         p = plan[i]
@@ -143,8 +143,10 @@ def score_work(job, ff, fp, plan, names, n_points, tc_fps=None):
             for i in slots:
                 patches[i] += p[i]
                 faults[i].append(seen[i][1])
+            flat = damage.moment({i: seen[i][0].first for i in slots}, pool)
             for ab in pairs:
                 pairs[ab] += m[ab]
+                uneven[ab].append(flat[ab])
                 glance[ab].append(detail.alike(*(seen[i][0].first for i in ab)))
             done += 1
             job.check()
@@ -160,7 +162,8 @@ def score_work(job, ff, fp, plan, names, n_points, tc_fps=None):
                            "computer is less busy." if slow else
                            "No usable frames were found – the files may be damaged where they overlap.")
     # 3. compare every pair, then score
-    found = {(a, b): detail.compare(patches[a], patches[b], m) for (a, b), m in pairs.items()}
+    found = {(a, b): {**detail.compare(patches[a], patches[b], m), **damage.compare(patches[a], patches[b], m, uneven[a, b])}
+             for (a, b), m in pairs.items()}
     pooled = {i: quality.pool_version(faults[i], quality.grain(patches[i])) for i in slots}
     thin = [ab for ab, d in found.items() if d["patches"] < MIN_PATCHES]
     for ab in thin:
@@ -187,6 +190,7 @@ def score_work(job, ff, fp, plan, names, n_points, tc_fps=None):
     measured += [f"{names[i]}: black bars left out ({plan[i]['crop'][2]}×{plan[i]['crop'][3]} picture measured)"
                  for i in slots if plan[i]["crop"]]
     measured += [f"{names[a]}/{names[b]}: detail {d['detail']:+.3f}, edges {d['edges']:+.3f}, "
+                 f"flat pieces {d['flats'][0]:.1f}/{d['flats'][1]:.1f} %, uneven {d['patchy'][0]:.2f} ({d['patchy'][1]:+.2f}), "
                  f"{d['matched']} of {d['patches']} patches match" for (a, b), d in found.items()]
     best = win if win is not None else max(slots, key=lambda i: scores[i]["total"])
     return {"slots": slots, "scores": scores, "pooled": pooled, "best": best, "winner": win, "rows": rows,
@@ -217,7 +221,7 @@ def _rows(plan, slots, scores, pooled, common, unranked):
     rows = {k: {} for k in ("detail", "block", "band", "ring", "noise", "bpp", "res", "size")}
     for i in slots:
         rows["detail"][i] = None if unranked else scores[i]["detail_rel"]
-        cost = quality.costs(pooled[i])
+        cost = scores[i]["parts"]
         for key, most in (("block", quality.MAX_BLOCK), ("band", quality.MAX_BAND), ("ring", quality.MAX_RING)):
             rows[key][i] = cost[key] / most
         rows["noise"][i] = pooled[i]["noise"]

@@ -155,21 +155,21 @@ QUIET = {0: {"noise": 0.1}, 1: {"noise": 0.1}, 2: {"noise": 0.1}}
 
 
 @pytest.mark.parametrize("points, rel, parts, noise, want", [
-    ({0: 80.0, 1: 81.0}, None, None, None, "B and A look about the same."),
-    ({0: 80.0, 1: 84.0}, None, None, None, "B looks slightly better than A."),
+    ({0: 80.0, 1: 83.0}, None, None, None, "B and A are too close to call."),
+    ({0: 80.0, 1: 84.5}, None, None, None, "B is probably better than A."),
     ({0: 80.0, 1: 90.0}, {0: 0.8, 1: 1.0}, None, None, "B looks clearly better than A: it is sharper."),
     ({0: 60.0, 1: 90.0}, {0: 0.8, 1: 1.0}, {0: {"block": 9.0, "band": 4.0}}, None,
-     "B looks much better than A: it is sharper, with fewer compression artifacts and less banding."),
+     "B looks clearly better than A: it is sharper, with fewer compression artifacts and less banding."),
     ({0: 60.0, 1: 90.0}, None, {0: {"block": 9.0, "band": 4.0, "ring": 3.0}}, None,
-     "B looks much better than A: it has fewer compression artifacts, less banding and less ringing."),
+     "B looks clearly better than A: it has fewer compression artifacts and less banding."),
     ({0: 80.0, 1: 90.0}, {0: 0.8, 1: 1.0}, {1: {"band": 4.0}}, None,
      "B looks clearly better than A: it is sharper. It does have more banding."),
     ({0: 80.0, 1: 90.0}, {0: 0.8, 1: 1.0}, None, {0: 2.0, 1: 0.5},
      "B looks clearly better than A: it is sharper. A is grainier."),
     ({0: 80.0, 1: 90.0, 2: 50.0}, {0: 0.8, 1: 1.0, 2: 0.5}, None, None,
      "B looks clearly better than A: it is sharper. C comes last."),
-    ({0: 89.0, 1: 90.0, 2: 50.0}, None, None, None, "B and A look about the same. C comes last."),
-    ({0: 89.0, 1: 90.0, 2: 88.5}, None, None, None, "B, A and C look about the same."),
+    ({0: 89.0, 1: 90.0, 2: 50.0}, None, None, None, "B and A are too close to call. C comes last."),
+    ({0: 89.0, 1: 90.0, 2: 88.5}, None, None, None, "B, A and C are too close to call."),
 ])
 def test_verdict_wording(points, rel, parts, noise, want):
     pooled = {s: {"noise": (noise or {}).get(s, 0.1)} for s in points}
