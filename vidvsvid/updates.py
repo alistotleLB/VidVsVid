@@ -194,7 +194,7 @@ def update_folder():
 
 
 def _file_matches(path, size, sha256):
-    try:
+    def whole():
         if size and os.path.getsize(path) != size:
             return False
         if sha256:
@@ -204,6 +204,8 @@ def _file_matches(path, size, sha256):
                     h.update(block)
             return h.hexdigest() == sha256
         return os.path.getsize(path) > 0
+    try:
+        return _retry(whole)                        # a file the virus scanner holds is not a broken one
     except OSError:
         return False
 

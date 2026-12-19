@@ -50,6 +50,29 @@ def test_download_checks_the_file_and_reuses_a_whole_one(tmp_path):
     assert os.listdir(folder) == []                                              # a broken file is never kept
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows locks files this way")
+def test_a_file_the_virus_scanner_holds_is_not_a_broken_download(tmp_path, monkeypatch):
+    import ctypes
+    import threading
+    k = ctypes.windll.kernel32
+    k.CreateFileW.restype = ctypes.c_void_p
+    asset = updates.read_release(_release(tmp_path), current="2.4.0")["installer"]
+    real, held = updates._file_matches, []
+
+    def scanned(path, *rest):                                                    # held for 0.3 s once it is written
+        h = ctypes.c_void_p(k.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None))
+        with pytest.raises(PermissionError):
+            open(path, "rb")
+        held.append(threading.Timer(.3, lambda: k.CloseHandle(h)))
+        held[-1].start()
+        return real(path, *rest)
+    monkeypatch.setattr(updates, "_file_matches", scanned)
+    path = updates.download_installer(asset, "99.0.0", folder=str(tmp_path / "upd"))
+    for t in held:
+        t.join()
+    assert held and os.path.isfile(path)
+
+
 def test_installer_runs_silently_and_reopens_the_app():
     assert updates.installer_command(r"C:\t\VidVsVid-Setup-9.exe") == r'"C:\t\VidVsVid-Setup-9.exe" /S /UPDATE'
     nsi = (pathlib.Path(__file__).parent.parent / "installer" / "VidVsVid.nsi").read_text(encoding="utf-8")
