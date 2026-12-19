@@ -6,7 +6,7 @@ folder next to this file.
 
 | What | Files in the app | What it does here | Licence | Where to get it and its source code |
 |---|---|---|---|---|
-| **FFmpeg** 9.0.2, "full" build by gyan.dev | `bin\ffmpeg.exe`, `bin\ffprobe.exe` | Reads file details and runs the whole-clip measurements (VMAF, PSNR, SSIM) | GNU General Public License, version 3 (`licenses\GPL-3.0.txt`) | Program: https://www.gyan.dev/ffmpeg/builds/ · Source code: https://ffmpeg.org/download.html |
+| **FFmpeg** 9.1, "full" build by gyan.dev | `bin\ffmpeg.exe`, `bin\ffprobe.exe` | Reads file details and runs the whole-clip measurements (VMAF, PSNR, SSIM) | GNU General Public License, version 3 (`licenses\GPL-3.0.txt`) | Program: https://www.gyan.dev/ffmpeg/builds/ · Source code: https://ffmpeg.org/download.html |
 | **mpv** (libmpv), build by shinchiro | `lib\libmpv-2.dll` | Plays and decodes the videos | GNU General Public License, version 2 or later (`licenses\GPL-2.0.txt`, `licenses\GPL-3.0.txt`) | Program: https://github.com/shinchiro/mpv-winbuild-cmake/releases · Source code: https://github.com/mpv-player/mpv |
 | **Qt 6** and **PySide6** (Qt for Python) | `_internal\PySide6`, `_internal\shiboken6` | Windows, buttons and drawing | GNU Lesser General Public License, version 3 (`licenses\LGPL-3.0.txt`, with `licenses\GPL-3.0.txt`) | https://pypi.org/project/PySide6-Essentials/ · Source code: https://code.qt.io/cgit/pyside/pyside-setup.git/ and https://code.qt.io/cgit/qt/ |
 | **python-mpv** | inside `_internal` | Lets the app talk to mpv | GNU Lesser General Public License, version 2.1 or later (`licenses\LGPL-2.1.txt`) | https://github.com/jaseg/python-mpv |

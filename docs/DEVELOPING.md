@@ -21,6 +21,8 @@ Windows 10 or 11, 64-bit. `docs/ARCHITECTURE.md` explains how the parts fit toge
 
 FFmpeg: put `ffmpeg.exe` and `ffprobe.exe` into `bin\` (the build copies them from there), or have them on the
 PATH. Whole-clip VMAF needs a build that includes libvmaf, such as the "full" build from gyan.dev.
+The released app carries gyan.dev's 9.1 "full" build. Before moving to a newer one, score the same clips with both
+versions (HEVC 10-bit too), run the full test suite and update `THIRD-PARTY-NOTICES.md`.
 
 ## Tests
 
@@ -76,7 +78,8 @@ License, so the download must always carry their licence texts (`licenses\`, `TH
 * The version lives in one place: `APP_VERSION` in `vidvsvid\util.py` (MAJOR.MINOR.PATCH). The build reads
   it for the exe's file properties and the zip name; the app shows it in the About window.
 * `CHANGELOG.md` is the one source for the app's "What's new" window. Its newest entry must be the app's
-  version (a test checks this). At most five named items per version. Older copies read it from the release's
+  version (a test checks this). At most five named items per version; a fix-only version has just the general
+  line. Older copies read it from the release's
   tag, so the tag must hold the finished changelog.
 * A release is a git tag `vX.Y.Z` plus a GitHub release with two files, always with these names:
   **`VidVsVid-Setup.exe`** (the installer; the README's download button links to

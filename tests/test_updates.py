@@ -28,7 +28,8 @@ def test_shipped_changelog_has_this_version_and_keeps_the_rules():
     assert entries[0]["version"] == util.APP_VERSION, "the newest changelog entry must be the app's version"
     for e in entries:
         named = [it for it in e["items"] if it[0]]
-        assert 1 <= len(named) <= updates.MAX_ITEMS, (e["version"], len(named))
+        fixes_only = e["items"] == [("", updates.GENERAL_LINE)]          # a fix-only version has just that line
+        assert fixes_only or 1 <= len(named) <= updates.MAX_ITEMS, (e["version"], len(named))
         assert all(len(text) <= 170 for _n, text in e["items"]), e["version"]
     items = updates.whats_new(util.APP_VERSION, entries)
     assert items and items[-1] == ("", updates.GENERAL_LINE)

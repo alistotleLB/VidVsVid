@@ -4,6 +4,13 @@ What changed in each version of VidVsVid (called VideoCompare up to 2.3), newest
 file for its "What's new" window, so every version keeps the same shape: a `## version - date` line, then at
 most five short `- **Name**: what it does for you` items. Smaller changes are covered by the last line.
 
+## 2.6.0 - 2026-12-19
+- **Banding and compression count more**: stripes in skies and smeared patches now cost a copy clearly more points.
+- **Clearer answers**: the score says a version is clearly better, is probably better, or that it's too close to call.
+- **Fewer wrong winners**: a good copy now beats a heavily compressed, banded or over-sharpened one far more often.
+- **Ringing is shown, not scored**: clean sharpening causes it too, so it no longer costs a copy points.
+- General performance and stability improvements.
+
 ## 2.5.0 - 2026-12-18
 - **A fairer score**: a worse copy can't win anymore just because it was sharpened, made grainy, enlarged or given more contrast.
 - **No forced winner**: when versions can't be compared fairly, like HDR next to SDR, the score says why instead of guessing.
