@@ -31,7 +31,7 @@ video data (`jobs.py`).
 | `detail.py` | Which of two versions really holds more detail (patches, sizes of detail, what both share). See "How the score works". |
 | `quality.py` | What is wrong with a picture (blocks, banding, halos, interlacing lines, grain), the 0–100 score and the plain-words verdict. |
 | `metadata.py` | Turns ffprobe (or mpv) output into the Info table. `filecheck.py`: why a file will not open (unfinished download, empty, missing). |
-| `session.py` | `.vcsession` files. `load()` is the one place that checks, repairs and fills in, every field (an unusable value is removed, so the window uses its default); versions only add fields. A session waits for its videos to load (`MainWindow._pending_session`); opening or closing another video ends the wait and lets go of the file (`_abandon_session`), and saving is refused meanwhile. Its reference is restored before its offsets (they are counted in the reference's frames). Saving gives back what could not be used: videos that could not be opened (`_session_missing`, until their slot is filled), fields of a newer version and its version number (`keep`). |
+| `session.py` | `.vcsession` files. `load()` is the one place that checks, repairs and fills in, every field (an unusable value is removed, so the window uses its default); versions only add fields. A session waits for its videos to load (`MainWindow._pending_session`); opening or closing another video ends the wait and lets go of the file (`_abandon_session`), and saving is refused meanwhile. Its reference is restored before its offsets (they are counted in the reference's frames). Saving gives back what could not be used: videos that could not be opened (`_session_missing`, until another video has loaded in their slot; saving is refused while one is still opening there), fields of a newer version and its version number (`keep`). |
 | `about.py` | The app's own small windows: `MessageDialog` (every message), `AboutDialog`, `WhatsNewDialog`. `dialogs.py` is the one entry point the rest of the app calls. Their look ("End credits", from `docs/mockups/direction-c.png`) is defined once at the top of the file: colours, text sizes and `update_band` (the yellow band shown only when a newer version is ready). About opens with the logo as the artwork stacks it: the mark, the name (`logotype`: the artwork's own lettering, `assets/wordmark.png`, with a plain-text fallback) and the tagline (`util.APP_TAGLINE`). |
 | `tour.py` | First-run tour, drawn on top of the main window. Steps come from `MainWindow.tour_steps()`. |
 | `updates.py` | Version comparison, reading `CHANGELOG.md` for "What's new", the update check against GitHub's newest release, the installed copy's download and start of the new installer, and `startup_plan()` (tour on a fresh install, What's new after an update). No window code. |
@@ -112,7 +112,8 @@ video data (`jobs.py`).
   (`tests/test_score_panel.py` counts). Picture size is a name (`quality.size_name`: SD, HD, Full HD, 2K,
   4K …); the exact pixels are in that row's tooltip. Under the rows comes only what went wrong while measuring
   (an unfinished file, skipped points, for HDR next to SDR see `scoring.hdr_mix_note`); how it was
-  measured goes to the log.
+  measured goes to the log. A score can start before ffprobe has answered; when its answer changes whether a video
+  is HDR, the score is stopped or cleared and says why (`MainWindow._on_info`, `_score_hdr`).
 * **How the score works** (2.5.0, after a review found that treated copies won). At each place four frames are read
   (`jobs.sample_luma(later=)`): three in a row and one a third of a second later. `detail.View` keeps the first, the
   next one that really differs (repeated frames are skipped) and the later one. The same patches are cut from every
@@ -290,6 +291,9 @@ video data (`jobs.py`).
     `UpdateChecker.install()` starts the installer detached with `/S /UPDATE` and fires `installStarted`, and
     the window closes. The installer waits for the exe to be free (up to a minute), replaces the program
     files, and opens the app again. A failed download falls back to the Download button (`download_failed`).
+    The file may have waited in the temporary folder for days, so `install()` checks it once more; when it is gone,
+    was changed or does not start, the app stays open, About says so and offers Download (`start_failed`), and the
+    next check can fetch it again.
   * **Portable** (the zip): never replaces itself; About offers "See what's new" and "Download".
   `VC_UPDATE_INSTALL=1` (source only) makes a run from source behave as installed, for tests; a quiet run only
   logs the installer command instead of starting it.

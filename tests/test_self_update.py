@@ -149,6 +149,90 @@ def test_portable_copy_never_downloads(tmp_path, monkeypatch, qt):
     assert _wait(ck, ("available",))["status"] == "available"
 
 
+@pytest.fixture
+def ready(tmp_path, monkeypatch, qt):
+    """An update that is downloaded and checked, with the real start of a program replaced by a list of what would
+    have been started: (checker, installer file, started, closes)."""
+    monkeypatch.setattr(util, "test_quiet", lambda: False)
+    monkeypatch.setattr(updates, "can_check", lambda: True)
+    started, closes = [], []
+    monkeypatch.setattr(updates.subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw)))
+    asset = updates.read_release(_release(tmp_path), current="2.4.0")["installer"]
+    path = updates.download_installer(asset, "99.0.0", folder=str(tmp_path / "upd"))
+    ck = updates.UpdateChecker()
+    ck.state = {"status": "ready", "version": "99.0.0", "url": "u", "installer": asset, "file": path}
+    ck.installStarted.connect(lambda: closes.append(1))
+    return ck, path, started, closes
+
+
+def test_restart_starts_the_installer_on_its_own(ready):
+    ck, path, started, closes = ready
+    assert ck.install() and closes == [1] and len(started) == 1
+    cmd, how = started[0]
+    assert cmd == f'"{path}" /S /UPDATE'
+    if os.name == "nt":                                # detached, in a group of its own: it outlives the app
+        assert how["creationflags"] & 0x00000008 and how["creationflags"] & 0x00000200
+
+
+@pytest.mark.parametrize("what", ("gone", "changed", "refused"))
+def test_an_installer_that_cannot_start_says_so_and_can_be_had_again(ready, monkeypatch, what):
+    ck, path, started, closes = ready
+    if what == "gone":
+        os.remove(path)
+    elif what == "changed":                            # as long as before: only its fingerprint tells
+        size = os.path.getsize(path)
+        with open(path, "wb") as f:
+            f.write(b"x" * size)
+    else:
+        def refuse(*_a, **_kw):
+            raise OSError("blocked by Windows")
+        monkeypatch.setattr(updates.subprocess, "Popen", refuse)
+    assert not ck.install() and started == [] and closes == []        # nothing runs and the app stays open
+    assert ck.state["status"] == "available" and ck.state["start_failed"] and "file" not in ck.state
+    asked = []
+    monkeypatch.setattr(updates, "latest_state", lambda: asked.append(1) or {"status": "up_to_date"})
+    ck.check()                                         # it used to stay "ready" and refuse every later check
+    _wait(ck, ("up_to_date",))
+    assert asked == [1]
+
+
+def test_about_stays_open_and_explains_a_failed_start(ready, monkeypatch, qt):
+    from vidvsvid import about
+    ck, path, _started, _closes = ready
+    d = about.AboutDialog(None, ck)
+    shut = []
+    monkeypatch.setattr(d, "accept", lambda: shut.append(1))
+    os.remove(path)
+    d.band.main.click()
+    assert shut == [] and not d.band.isHidden()
+    assert d.band.main.text() == "Download" and d.band.note.text() == about.START_FAILED_NOTE
+    d.deleteLater()
+    qt.processEvents()
+
+
+def test_about_closes_when_the_update_starts(ready, monkeypatch, qt):
+    from vidvsvid import about
+    ck, _path, started, _closes = ready
+    d = about.AboutDialog(None, ck)
+    shut = []
+    monkeypatch.setattr(d, "accept", lambda: shut.append(1))
+    monkeypatch.setattr(about, "run", lambda w: w.band.main.click())      # What's new, its Restart pressed at once
+    d._show_available()
+    assert shut == [1] and len(started) == 1
+    d.deleteLater()
+    qt.processEvents()
+
+
+def test_only_the_installed_copy_installs_updates(tmp_path, monkeypatch):
+    monkeypatch.setattr(util, "is_frozen", lambda: True)
+    monkeypatch.setattr(util, "app_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("VC_UPDATE_INSTALL", "1")       # a switch for tests from source: the built app ignores it
+    assert not updates.can_install()                   # the portable copy
+    (tmp_path / util.INSTALLED_MARKER).write_text("x")
+    monkeypatch.delenv("VC_UPDATE_INSTALL")
+    assert updates.can_install()
+
+
 def test_about_band_offers_restart_once_ready(monkeypatch, qt):
     from PySide6.QtCore import QObject, Signal
 

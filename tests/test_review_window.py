@@ -809,6 +809,26 @@ def test_a_replacement_that_fails_to_open_does_not_lose_the_missing_video(win, m
     assert d["files"] == [a, gone, None] and d["offsets"][1] == OFFS[1]
 
 
+def test_saving_while_a_replacement_opens_does_not_lose_the_missing_video(win, msgs, tmp_path):
+    a, new = files(tmp_path, "a.mp4", "new.mp4")
+    gone = str(tmp_path / "gone.mp4")
+    p = write(tmp_path / "s.vcsession", files=[a, gone, None], offsets=OFFS)
+    win.open_session(p)
+    ready(win, 0)
+    before = read(p)
+    win.load(1, new)                                  # not open yet: it may still turn out to be unusable
+    win.save_session()
+    assert read(p) == before and "still opening" in win.status.currentMessage()
+    d = win._session_data()                           # nor would any other way of saving drop it
+    assert d["files"] == [a, gone, None] and d["offsets"][1] == OFFS[1]
+    win._on_failed(1, "bad file")
+    win.save_session()
+    assert read(p)["files"] == [a, gone, None] and read(p)["offsets"][1] == OFFS[1]
+    put(win, 1, new)                                  # one that opens takes the place
+    win.save_session()
+    assert read(p)["files"] == [a, new, None]
+
+
 def test_settings_this_build_cannot_use_survive(win, msgs, tmp_path, monkeypatch):
     monkeypatch.setattr(util, "PRO_TOOLS", False)
     a, b = files(tmp_path, "a.mp4", "b.mp4")
@@ -885,6 +905,81 @@ def test_a_file_without_video_packets_gives_no_graph(win, tmp_path, monkeypatch)
     fn, done = work["packets0"]
     done(fn(None))
     assert win.packets[0] is None
+
+
+@pytest.fixture
+def score_plan(win, monkeypatch):
+    """score_plan() presses Score videos and returns what the score job was asked to measure; the job itself is
+    left unfinished ("score" in active_jobs)."""
+    def press():
+        plans = []
+        monkeypatch.setattr(win, "_score_work", lambda job, ff, fp, plan, *x: plans.append(plan))
+        monkeypatch.setattr(win, "_wait_for_bars", lambda *x: False)
+
+        def start(name, fn, **_kw):
+            if name == "score":
+                fn(None)
+            win.active_jobs[name] = types.SimpleNamespace(cancel=lambda: None)
+            return win.active_jobs[name]
+        monkeypatch.setattr(win, "_start_job", start)
+        win.ffmpeg = win.ffmpeg or "ffmpeg"
+        win.score_videos()
+        return plans[0]
+    return press
+
+
+@pytest.mark.parametrize("finished", (False, True))
+def test_a_late_word_that_a_video_is_hdr_ends_the_score(win, tmp_path, score_plan, finished):
+    """ffprobe answers after the score has started: HDR next to SDR has no winner, so none may stay on screen."""
+    from test_devibify_widgets import score_result
+
+    from vidvsvid import metadata
+    a, b = files(tmp_path, "a.mp4", "b.mp4")
+    put(win, 0, a)
+    put(win, 1, b)
+
+    def tell(i, path, hdr):
+        info = metadata.build_from_mpv(path, {})
+        info.hdr, info.asked = hdr, (win.slots[i].load_id, win.slots[i].video_index())
+        win._on_info(i, info)
+        assert win.infos[i] is info
+    assert [p["hdr"] for p in score_plan().values()] == [False, False]
+    if finished:
+        win.active_jobs.pop("score")
+        win._on_score({**score_result({0: 90.0, 1: 60.0}, 0), "winner": 0})
+    tell(1, b, False)                                 # nothing new: the score stays
+    assert ("score" in win.active_jobs) is not finished and bool(win.score_view.res) is finished
+    tell(0, a, True)
+    assert "score" not in win.active_jobs and win.score_view.res is None and not win.score_view.running
+    assert win.score_status.text() == "Video A turned out to be HDR. Press Score videos for a new score."
+    assert [p["hdr"] for p in score_plan().values()] == [True, False]     # the next one knows
+
+
+@pytest.mark.parametrize("ignore", (False, True))
+def test_a_score_never_measures_the_black_bars(win, tmp_path, score_plan, ignore):
+    """Also with Ignore black bars off: a letterboxed film and its cropped copy show the same picture."""
+    a, b = files(tmp_path, "a.mp4", "b.mp4")
+    put(win, 0, a)
+    put(win, 1, b, dims=(1920, 804))
+    win.bars_btn.setChecked(ignore)
+    win.crop_coded = {0: (0, 138, 1920, 804), 1: (0, 0, 1920, 804), 2: None}
+    for i in (0, 1):
+        win._apply_crop(i)
+    assert bool(win.slots[0].crop) is ignore          # what the screen shows
+    plan = score_plan()
+    assert plan[0]["crop"] == (0, 138, 1920, 804) and plan[1]["crop"] is None
+    assert plan[0]["size"] == plan[1]["size"] == plan[0]["shape"] == plan[1]["shape"] == (1920, 804)
+
+
+def test_a_score_reads_the_track_on_screen_at_its_offset(win, tmp_path, score_plan, monkeypatch):
+    a, b = files(tmp_path, "a.mp4", "b.mp4")
+    put(win, 0, a)
+    put(win, 1, b, fps=50.0)
+    monkeypatch.setattr(win.slots[1], "video_index", lambda: 2)
+    win.off_t[1].setValue(50)
+    plan = score_plan()
+    assert plan[1]["stream"] == 2 and plan[1]["fps"] == 50.0
+    assert abs(plan[1]["off"] - 2.0) < 1e-6 and plan[0]["off"] == 0.0      # 50 frames of the reference (25 fps)
 
 
 def test_a_score_started_at_once_already_knows_what_is_hdr(win, tmp_path, monkeypatch):

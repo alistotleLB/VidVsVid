@@ -474,11 +474,6 @@ def test_20_views_get_the_reference_frame_rate(win):
     win.ref_combo.setCurrentIndex(0)
 
 
-def test_20_score_notes_use_the_real_frame_rate(W):
-    src = inspect.getsource(W.MainWindow._score_work)
-    assert not re.search(r"fmt_tc\([^)]*,\s*25\)", src)
-
-
 # ------------------------------------------------------------------ finding 21: details line under an open info panel
 def test_21_overlay_hides_details_while_the_info_panel_is_open(win):
     from vidvsvid.metadata import VideoInfo

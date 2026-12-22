@@ -26,6 +26,7 @@ RESTART = "Restart to update"
 INSTALL_NOTE = "Your settings are kept. VidVsVid opens again by itself."
 INSTALL_HOW = "VidVsVid closes, installs the new version and opens again."
 FAILED_NOTE = "It couldn't download by itself. Download it from GitHub and run it."
+START_FAILED_NOTE = "The update couldn't start. Download it from GitHub and run it."
 MANUAL_NOTE = "Download it from GitHub and run it. Your settings are kept."     # installed, nothing to check it by
 MANUAL_HOW = "Opens the download page. Run VidVsVid-Setup.exe from there: it updates this copy."
 
@@ -231,14 +232,18 @@ def update_band(heading, on_new, on_get):
     return band
 
 
-def set_band_mode(band, ready, failed=False):
+def failure_note(state):
+    """What the band says when the installed copy could not update itself ('' when nothing went wrong)."""
+    return START_FAILED_NOTE if state.get("start_failed") else FAILED_NOTE if state.get("download_failed") else ""
+
+
+def set_band_mode(band, ready, failed=""):
     """"Restart to update" once the installed copy has downloaded the new version, otherwise "Download" (the
-    portable copy, or an installer that couldn't be fetched or checked)."""
+    portable copy, or an installer that couldn't be fetched, checked or started: `failed` says so)."""
     installed = updates.can_install()
     band.main.setText(RESTART if ready else "Download")
     band.main.setToolTip(INSTALL_HOW if ready else MANUAL_HOW if installed else PORTABLE_HOW)
-    band.note.setText(INSTALL_NOTE if ready else FAILED_NOTE if failed else
-                      MANUAL_NOTE if installed else PORTABLE_NOTE)
+    band.note.setText(INSTALL_NOTE if ready else failed or (MANUAL_NOTE if installed else PORTABLE_NOTE))
 
 
 # ------------------------------------------------------------------ messages
@@ -397,7 +402,7 @@ class WhatsNewDialog(AppDialog):
     MAX_HEIGHT = 640
     MIN_HEIGHT = 400
 
-    def __init__(self, parent, version, changes, download_url="", on_install=None, failed=False):
+    def __init__(self, parent, version, changes, download_url="", on_install=None, failed=""):
         super().__init__(parent, "What's new", 460, margins=(0, 24, 0, 20), spacing=0)
         self.setStyleSheet(DIALOG_QSS + SCROLL_QSS)
         side = 30
@@ -619,7 +624,7 @@ class AboutDialog(AppDialog):
         s = state.get("status")
         ready = s in ("available", "ready")
         self.band.heading.setText(updates.status_text(state).rstrip("."))
-        set_band_mode(self.band, s == "ready", bool(state.get("download_failed")))
+        set_band_mode(self.band, s == "ready", failure_note(state))
         self.status.setText(updates.status_text(state) or "Check whether a newer version is out.")
         self.check_btn.setEnabled(s not in ("checking", "downloading", "off"))
         self.band.setVisible(ready)
@@ -630,18 +635,16 @@ class AboutDialog(AppDialog):
     def _get(self):
         st = self.checker.state
         if st.get("status") == "ready":
-            self.accept()
-            self.checker.install()
+            if self.checker.install():               # otherwise this window stays, and its band says what to do
+                self.accept()
         else:
             open_url(st.get("url") or updates.releases_url())
 
     def _show_available(self):
         st = self.checker.state
-        on_install = None
-        if st.get("status") == "ready":
-            on_install = lambda: (self.accept(), self.checker.install())     # noqa: E731
+        on_install = self._get if st.get("status") == "ready" else None
         run(WhatsNewDialog(self, st.get("version", ""), st.get("changes") or st.get("items") or [],
-                           st.get("url") or updates.releases_url(), on_install, bool(st.get("download_failed"))))
+                           st.get("url") or updates.releases_url(), on_install, failure_note(st)))
 
     def _show_current(self):
         since = getattr(self.checker, "updated_from", "")

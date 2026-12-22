@@ -102,6 +102,11 @@ def shown_size(size, coded, dims):
     return int(size[0]), max(2, int(round(size[1] / par / 2)) * 2)
 
 
+def _is_hdr(info):
+    """An HDR picture of any kind, going by what is known of the video so far."""
+    return bool(info and (info.transfer or getattr(info, "hdr", False)))
+
+
 def _plain_failure(msg, fallback):
     """(one plain sentence, raw details or None). A job's error is either a plain sentence or raw FFmpeg output."""
     m = (msg or "").strip()
@@ -314,6 +319,7 @@ class MainWindow(QMainWindow):
         self._offset_fps = 0.0       # the frame rate the time boxes count in (0 = none known yet)
         self._areas = [None, None, None]     # each video's picture area without its bars, as last used
         self._info_stream = {}       # slot -> the video track its details were read for
+        self._score_hdr = {}         # slot -> whether the last score took it for HDR (see _on_info)
         self._tick_master = None     # the video the others followed at the last playback tick
         self._dark_tb = False        # the dark title bar was asked for
         self._forget_session()
@@ -2329,6 +2335,11 @@ class MainWindow(QMainWindow):
                 self._read_info(i)          # mpv settled on another video track than the one just described
             return
         self.infos[i] = info
+        hdr = _is_hdr(info)
+        if len(self._score_hdr) > 1 and self._score_hdr.get(i, hdr) != hdr:
+            # the score took it for the other kind: HDR next to SDR has no winner, two of a kind can have one
+            self._score_stale(f"Video {theme.SLOT_NAMES[i]} turned out {'to be' if hdr else 'not to be'} HDR. "
+                              "Press Score videos for a new score.")
         if info.fps and not s.fps:
             s.fps = info.fps
         self._recount_offsets()
@@ -2546,11 +2557,10 @@ class MainWindow(QMainWindow):
         offsets = [{"t": self.off_t[i].value(), "x": self.off_x[i].value(), "y": self.off_y[i].value()}
                    for i in range(3)]
         ref = c.ref
-        for i, m in self._session_missing.items():      # videos the session has that could not be opened
-            if files[i] is None:
-                files[i], offsets[i] = m["path"], dict(m["offset"])
-                if i == self._session_ref:
-                    ref = i
+        for i, m in self._session_missing.items():      # videos the session has that could not be opened (one that
+            files[i], offsets[i] = m["path"], dict(m["offset"])      # takes such a place counts once it has loaded)
+            if i == self._session_ref:
+                ref = i
         return {
             "files": files,
             "offsets": offsets,
@@ -2571,6 +2581,9 @@ class MainWindow(QMainWindow):
         if self._pending_session is not None:          # half of it would be written over the whole
             self.status.showMessage("The session is still opening. Wait a moment, then save it.", 4000)
             return
+        if any(self.slots[i].has_media for i in self._session_missing):     # it may fail to open: until it has, the
+            self.status.showMessage("A video is still opening. Wait a moment, then save the session.", 4000)
+            return                                                          # session's own video keeps its place
         path = self.session_path
         if ask or not path:
             first = next((s.path for s in self.slots if s.has_media), "comparison")
@@ -2583,8 +2596,7 @@ class MainWindow(QMainWindow):
                 path += session.SESSION_EXT
         try:
             session.save(path, self._session_data(), keep=self._session_keep,
-                         beside={i: m["beside"] for i, m in self._session_missing.items()
-                                 if not self.slots[i].has_media})
+                         beside={i: m["beside"] for i, m in self._session_missing.items()})
         except OSError as e:
             dialogs.message(self, "Could not save the session",
                             "The session could not be saved. Check that you can save files in that folder, or "
@@ -4555,7 +4567,8 @@ class MainWindow(QMainWindow):
                        "dur": s.duration, "packets": self.packets.get(i), "gpu": self._gpu(i),
                        "stream": s.video_index(),
                        "at": tuple(o / max(1, d) for o, d in zip(s.offset_px, s.active_dims or (1, 1))),
-                       "hdr": bool(info and (info.transfer or getattr(info, "hdr", False)))}
+                       "hdr": _is_hdr(info)}
+        self._score_hdr = {i: p["hdr"] for i, p in plan.items()}
         names = {i: theme.SLOT_NAMES[i] for i in act}
 
         tc_fps = self.ref_fps()
@@ -4600,10 +4613,10 @@ class MainWindow(QMainWindow):
         log.info("quality score: %s (%s)", {theme.SLOT_NAMES[i]: round(v["score"], 1) if v["score"] == v["score"] else None
                                             for i, v in res["scores"].items()}, res.get("measured", ""))
 
-    def _score_stale(self):
-        """An offset, the black bars or the set of videos changed: a score measured before that says nothing about
-        what is on screen now. A finished one is cleared and a running one stopped (one still waiting for the
-        black bars has not read anything yet and goes on)."""
+    def _score_stale(self, why="The videos or their offsets changed. Press Score videos for a new score."):
+        """An offset, the black bars, the set of videos or what is known of one (HDR or not) changed: a score
+        measured before that says nothing about what is on screen now. A finished one is cleared and a running one
+        stopped (one still waiting for the black bars has not read anything yet and goes on)."""
         running = "score" in self.active_jobs
         if not running and not self.score_view.res:
             return
@@ -4612,7 +4625,7 @@ class MainWindow(QMainWindow):
             self._end_score_ui()
         self.score_view.set_result(None)
         self._update_score_intro()
-        self.score_status.setText("The videos or their offsets changed. Press Score videos for a new score.")
+        self.score_status.setText(why)
 
     def _on_score_failed(self, msg):
         self._end_score_ui()

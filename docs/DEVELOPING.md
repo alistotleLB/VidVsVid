@@ -36,6 +36,7 @@ versions (HEVC 10-bit too), run the full test suite and update `THIRD-PARTY-NOTI
   `VC_REAL_CLIP_DIR` to a folder of sub-folders that each hold `good.mkv`, `bad.mkv` and `small.mkv`
   (1920x1080 / 960x540, 25 fps).
 * `tests\test_score_fair.py` holds every case where a worse copy once won the score. Add new ones there.
+  `tests\test_score_reads.py` holds what the score reads before it judges: gaps, damage, track, offset, frame rate.
 
 ### Screenshots of the real window (`tools\look.py`)
 

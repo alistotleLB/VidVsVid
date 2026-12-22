@@ -193,7 +193,7 @@ def update_folder():
     return os.path.join(tempfile.gettempdir(), "VidVsVid-update")
 
 
-def _file_matches(path, size, sha256):
+def _file_matches(path, size, sha256, tries=40):
     def whole():
         if size and os.path.getsize(path) != size:
             return False
@@ -205,7 +205,7 @@ def _file_matches(path, size, sha256):
             return h.hexdigest() == sha256
         return os.path.getsize(path) > 0
     try:
-        return _retry(whole)                        # a file the virus scanner holds is not a broken one
+        return _retry(whole, tries=tries)           # a file the virus scanner holds is not a broken one
     except OSError:
         return False
 
@@ -341,7 +341,8 @@ def can_install():
 
 class UpdateChecker(QObject):
     """Checks in the background; `changed` fires with the new state dict. States: off, checking, up_to_date,
-    available (with version, items, changes, url; download_failed when the installed copy couldn't fetch it),
+    available (with version, items, changes, url; download_failed when the installed copy couldn't fetch it,
+    start_failed when it was fetched but its installer was gone, changed or refused to start),
     downloading (with percent), ready (with file: the installer, downloaded and checked), failed.
     The installed copy downloads a newer version by itself; install() then starts it and `installStarted` fires
     (the window closes so the installer can replace it).
@@ -388,10 +389,19 @@ class UpdateChecker(QObject):
             return {**base, "download_failed": True}
 
     def install(self):
-        """Start the downloaded installer; the window closes on `installStarted`. False when nothing is ready."""
-        if self.state.get("status") == "ready" and start_installer(self.state.get("file")):
+        """Start the downloaded installer; the window closes on `installStarted`. False when nothing is ready, or
+        when it can't be started: the file may have waited for days in the temporary folder, so it is checked
+        again first. The state then goes back to "available" (start_failed), so Download is offered and a later
+        check fetches it again."""
+        st = self.state
+        if st.get("status") != "ready":
+            return False
+        path, asset = st.get("file") or "", st.get("installer") or {}
+        if _file_matches(path, asset.get("size"), asset.get("sha256"), tries=4) and start_installer(path):
             self.installStarted.emit()
             return True
+        log.warning("the downloaded installer is gone, was changed or did not start: %s", path)
+        self._set({**{k: v for k, v in st.items() if k != "file"}, "status": "available", "start_failed": True})
         return False
 
     def _set(self, state):
